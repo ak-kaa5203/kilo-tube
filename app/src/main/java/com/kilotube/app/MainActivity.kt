@@ -1,7 +1,9 @@
 package com.kilotube.app
 
+import android.Manifest
 import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -9,9 +11,11 @@ import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.core.content.ContextCompat
 import com.kilotube.app.data.YouTubeExtrasApi
 import com.kilotube.app.ui.navigation.KiloTubeNavHost
 import com.kilotube.app.ui.theme.KiloTubeTheme
@@ -30,9 +34,14 @@ class MainActivity : ComponentActivity() {
     @Volatile
     var pipEnabledForPlayer: Boolean = false
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* User choice respected; playback continues either way */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         handleIncomingIntent(intent)
+        requestNotificationPermissionIfNeeded()
         enableEdgeToEdge()
         setContent {
             KiloTubeTheme {
@@ -76,6 +85,21 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         _isInPip.value = isInPictureInPictureMode
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return
+
+        val prefs = getSharedPreferences("kilotube_app_prefs", MODE_PRIVATE)
+        if (prefs.getBoolean("notification_permission_asked", false)) return
+
+        prefs.edit().putBoolean("notification_permission_asked", true).apply()
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
