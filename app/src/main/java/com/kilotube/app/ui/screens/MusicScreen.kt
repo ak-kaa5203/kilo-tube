@@ -58,6 +58,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -116,6 +119,22 @@ fun MusicScreen(
                 listState.firstVisibleItemScrollOffset
             )
         }
+    }
+
+    // Infinite scroll: load next batch of songs near bottom
+    LaunchedEffect(listState) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: return@snapshotFlow null
+            last to info.totalItemsCount
+        }
+            .filterNotNull()
+            .distinctUntilChanged()
+            .collect { (lastVisible, totalCount) ->
+                if (totalCount > 0 && lastVisible >= totalCount - 5) {
+                    FeedStore.loadMoreMusic()
+                }
+            }
     }
 
     fun triggerManualRefresh() {
@@ -363,6 +382,18 @@ fun MusicScreen(
                                             }
                                         }
                                     )
+                                }
+                                if (musicState.isLoadingMore) {
+                                    item {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 18.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -7,6 +7,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.Image
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
@@ -61,11 +62,16 @@ data class ResolvedAudio(
     val relatedTracks: List<MusicTrack>
 )
 
+data class PagedMusic(
+    val items: List<MusicTrack>,
+    val nextPage: Page?
+)
+
 object YouTubeMusicRepository {
     private const val TAG = "KiloTubeLyrics"
     private val service = ServiceList.YouTube
 
-    suspend fun searchSongs(query: String): Result<List<MusicTrack>> =
+    suspend fun searchSongsPaged(query: String, nextPage: Page? = null): Result<PagedMusic> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val handler = service.searchQHFactory.fromQuery(
@@ -73,30 +79,58 @@ object YouTubeMusicRepository {
                     listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS),
                     ""
                 )
-                val extractor = service.getSearchExtractor(handler)
-                extractor.fetchPage()
-                val info = SearchInfo.getInfo(extractor)
-                val songs = info.relatedItems
-                    .filterIsInstance<StreamInfoItem>()
-                    .map { it.toMusicTrack() }
-                if (songs.isNotEmpty()) songs else fallbackSearchSongs(query)
+                if (nextPage == null) {
+                    val extractor = service.getSearchExtractor(handler)
+                    extractor.fetchPage()
+                    val info = SearchInfo.getInfo(extractor)
+                    val songs = info.relatedItems
+                        .filterIsInstance<StreamInfoItem>()
+                        .map { it.toMusicTrack() }
+                    if (songs.isNotEmpty()) {
+                        PagedMusic(items = songs, nextPage = info.nextPage)
+                    } else {
+                        fallbackSearchSongsPaged(query, null)
+                    }
+                } else {
+                    val more = SearchInfo.getMoreItems(service, handler, nextPage)
+                    PagedMusic(
+                        items = more.items
+                            .filterIsInstance<StreamInfoItem>()
+                            .map { it.toMusicTrack() },
+                        nextPage = more.nextPage
+                    )
+                }
             }.recoverCatching {
-                fallbackSearchSongs(query)
+                if (nextPage == null) fallbackSearchSongsPaged(query, null)
+                else throw it
             }
         }
 
-    private fun fallbackSearchSongs(query: String): List<MusicTrack> {
+    private fun fallbackSearchSongsPaged(query: String, nextPage: Page?): PagedMusic {
         val handler = service.searchQHFactory.fromQuery(
             "$query audio",
             listOf("videos"),
             ""
         )
-        val extractor = service.getSearchExtractor(handler)
-        extractor.fetchPage()
-        val info = SearchInfo.getInfo(extractor)
-        return info.relatedItems
-            .filterIsInstance<StreamInfoItem>()
-            .map { it.toMusicTrack() }
+        return if (nextPage == null) {
+            val extractor = service.getSearchExtractor(handler)
+            extractor.fetchPage()
+            val info = SearchInfo.getInfo(extractor)
+            PagedMusic(
+                items = info.relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+                    .map { it.toMusicTrack() },
+                nextPage = info.nextPage
+            )
+        } else {
+            val more = SearchInfo.getMoreItems(service, handler, nextPage)
+            PagedMusic(
+                items = more.items
+                    .filterIsInstance<StreamInfoItem>()
+                    .map { it.toMusicTrack() },
+                nextPage = more.nextPage
+            )
+        }
     }
 
     suspend fun resolveAudio(watchUrl: String): Result<ResolvedAudio> =

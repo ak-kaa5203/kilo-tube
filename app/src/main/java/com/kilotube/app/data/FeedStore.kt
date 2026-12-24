@@ -8,18 +8,29 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.schabi.newpipe.extractor.Page
 
 data class HomeFeedState(
     val selectedCategory: String = "Trending",
     val videosByCategory: Map<String, List<VideoCardItem>> = emptyMap(),
+    val nextPageByCategory: Map<String, Page?> = emptyMap(),
+    val nextTokenByCategory: Map<String, String?> = emptyMap(),
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
+    val isLoadingMore: Boolean = false,
     val errorMessage: String? = null,
     val scrollIndex: Int = 0,
     val scrollOffset: Int = 0
 ) {
     val currentVideos: List<VideoCardItem>
         get() = videosByCategory[selectedCategory].orEmpty()
+
+    val canLoadMore: Boolean
+        get() = if (selectedCategory == FeedStore.CATEGORY_PERSONAL) {
+            !nextTokenByCategory[selectedCategory].isNullOrBlank()
+        } else {
+            nextPageByCategory[selectedCategory] != null
+        }
 }
 
 data class MusicFeedState(
@@ -27,8 +38,10 @@ data class MusicFeedState(
     val searchQuery: String = "",
     val isSearchMode: Boolean = false,
     val tracksByKey: Map<String, List<MusicTrack>> = emptyMap(),
+    val nextPageByKey: Map<String, Page?> = emptyMap(),
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
+    val isLoadingMore: Boolean = false,
     val errorMessage: String? = null,
     val scrollIndex: Int = 0,
     val scrollOffset: Int = 0
@@ -37,12 +50,14 @@ data class MusicFeedState(
         get() = if (isSearchMode) "search:$searchQuery" else "mood:$selectedMood"
     val currentTracks: List<MusicTrack>
         get() = tracksByKey[currentKey].orEmpty()
+    val canLoadMore: Boolean
+        get() = nextPageByKey[currentKey] != null
 }
 
 /**
- * Process-scoped reactive stores so navigating to Player/Channel/Search or switching
- * Video <-> Musik never wipes loaded feeds or resets scroll positions.
- * Data only refreshes on explicit pull-to-refresh, logo tap, or auth state change.
+ * Process-scoped reactive stores with infinite-scroll pagination support so navigating
+ * to Player/Channel/Search or switching Video <-> Musik never wipes loaded feeds or
+ * resets scroll positions. Refreshes only on pull-to-refresh, logo tap, or auth change.
  */
 object FeedStore {
     const val CATEGORY_PERSONAL = "Untuk Kamu"
@@ -85,7 +100,6 @@ object FeedStore {
         lastAuthCookieHash = currentHash
 
         _home.update { state ->
-            val updatedMap = state.videosByCategory - CATEGORY_PERSONAL
             val nextCategory = if (session.isLoggedIn) {
                 CATEGORY_PERSONAL
             } else if (state.selectedCategory == CATEGORY_PERSONAL) {
@@ -95,7 +109,8 @@ object FeedStore {
             }
             state.copy(
                 selectedCategory = nextCategory,
-                videosByCategory = updatedMap,
+                videosByCategory = state.videosByCategory - CATEGORY_PERSONAL,
+                nextTokenByCategory = state.nextTokenByCategory - CATEGORY_PERSONAL,
                 scrollIndex = 0,
                 scrollOffset = 0,
                 errorMessage = null
@@ -107,7 +122,14 @@ object FeedStore {
         if (_home.value.selectedCategory == category && _home.value.videosByCategory[category]?.isNotEmpty() == true) {
             return
         }
-        _home.update { it.copy(selectedCategory = category, scrollIndex = 0, scrollOffset = 0, errorMessage = null) }
+        _home.update {
+            it.copy(
+                selectedCategory = category,
+                scrollIndex = 0,
+                scrollOffset = 0,
+                errorMessage = null
+            )
+        }
         ensureHomeLoaded(session, forceRefresh = false)
     }
 
@@ -123,34 +145,146 @@ object FeedStore {
                 it.copy(
                     isLoading = cached.isNullOrEmpty(),
                     isRefreshing = forceRefresh && !cached.isNullOrEmpty(),
+                    isLoadingMore = false,
                     errorMessage = null
                 )
             }
-            val result = when {
-                category == CATEGORY_PERSONAL && session.isLoggedIn -> InnerTubeClient.fetchHomeFeed(session)
-                query == null -> YouTubeRepository.getTrending()
-                else -> YouTubeRepository.searchVideos(query)
+            when {
+                category == CATEGORY_PERSONAL && session.isLoggedIn -> {
+                    InnerTubeClient.fetchHomeFeed(session, continuationToken = null)
+                        .onSuccess { page ->
+                            _home.update { state ->
+                                state.copy(
+                                    videosByCategory = state.videosByCategory + (category to page.items),
+                                    nextTokenByCategory = state.nextTokenByCategory + (category to page.continuationToken),
+                                    isLoading = false,
+                                    isRefreshing = false
+                                )
+                            }
+                        }
+                        .onFailure { err ->
+                            _home.update {
+                                it.copy(
+                                    isLoading = false,
+                                    isRefreshing = false,
+                                    errorMessage = err.localizedMessage ?: "Gagal memuat feed"
+                                )
+                            }
+                        }
+                }
+                query == null -> {
+                    YouTubeRepository.getTrendingPaged(nextPage = null)
+                        .onSuccess { page ->
+                            _home.update { state ->
+                                state.copy(
+                                    videosByCategory = state.videosByCategory + (category to page.items),
+                                    nextPageByCategory = state.nextPageByCategory + (category to page.nextPage),
+                                    isLoading = false,
+                                    isRefreshing = false
+                                )
+                            }
+                        }
+                        .onFailure { err ->
+                            _home.update {
+                                it.copy(
+                                    isLoading = false,
+                                    isRefreshing = false,
+                                    errorMessage = err.localizedMessage ?: "Gagal memuat feed"
+                                )
+                            }
+                        }
+                }
+                else -> {
+                    YouTubeRepository.searchVideosPaged(query, nextPage = null)
+                        .onSuccess { page ->
+                            _home.update { state ->
+                                state.copy(
+                                    videosByCategory = state.videosByCategory + (category to page.items),
+                                    nextPageByCategory = state.nextPageByCategory + (category to page.nextPage),
+                                    isLoading = false,
+                                    isRefreshing = false
+                                )
+                            }
+                        }
+                        .onFailure { err ->
+                            _home.update {
+                                it.copy(
+                                    isLoading = false,
+                                    isRefreshing = false,
+                                    errorMessage = err.localizedMessage ?: "Gagal memuat feed"
+                                )
+                            }
+                        }
+                }
             }
-            result
-                .onSuccess { list ->
-                    _home.update { state ->
-                        state.copy(
-                            videosByCategory = state.videosByCategory + (category to list),
-                            isLoading = false,
-                            isRefreshing = false,
-                            errorMessage = null
-                        )
-                    }
+        }
+    }
+
+    fun loadMoreHome(session: AccountSession) {
+        val state = _home.value
+        if (state.isLoading || state.isRefreshing || state.isLoadingMore) return
+        val category = state.selectedCategory
+        if (!state.canLoadMore) return
+
+        val query = homeCategoryQueries[category]
+        scope.launch {
+            _home.update { it.copy(isLoadingMore = true) }
+            when {
+                category == CATEGORY_PERSONAL && session.isLoggedIn -> {
+                    val token = state.nextTokenByCategory[category]
+                    InnerTubeClient.fetchHomeFeed(session, continuationToken = token)
+                        .onSuccess { page ->
+                            _home.update { cur ->
+                                val existing = cur.videosByCategory[category].orEmpty()
+                                val merged = (existing + page.items).distinctBy { it.url }
+                                cur.copy(
+                                    videosByCategory = cur.videosByCategory + (category to merged),
+                                    nextTokenByCategory = cur.nextTokenByCategory + (category to page.continuationToken),
+                                    isLoadingMore = false
+                                )
+                            }
+                        }
+                        .onFailure {
+                            _home.update { it.copy(isLoadingMore = false) }
+                        }
                 }
-                .onFailure { err ->
-                    _home.update {
-                        it.copy(
-                            isLoading = false,
-                            isRefreshing = false,
-                            errorMessage = err.localizedMessage ?: "Gagal memuat feed"
-                        )
-                    }
+                query == null -> {
+                    val nextPage = state.nextPageByCategory[category]
+                    YouTubeRepository.getTrendingPaged(nextPage)
+                        .onSuccess { page ->
+                            _home.update { cur ->
+                                val existing = cur.videosByCategory[category].orEmpty()
+                                val merged = (existing + page.items).distinctBy { it.url }
+                                cur.copy(
+                                    videosByCategory = cur.videosByCategory + (category to merged),
+                                    nextPageByCategory = cur.nextPageByCategory + (category to page.nextPage),
+                                    isLoadingMore = false
+                                )
+                            }
+                        }
+                        .onFailure {
+                            _home.update { it.copy(isLoadingMore = false) }
+                        }
                 }
+                else -> {
+                    val nextPage = state.nextPageByCategory[category]
+                    YouTubeRepository.searchVideosPaged(query, nextPage)
+                        .onSuccess { page ->
+                            _home.update { cur ->
+                                val existing = cur.videosByCategory[category].orEmpty()
+                                val merged = (existing + page.items).distinctBy { it.url }
+                                cur.copy(
+                                    videosByCategory = cur.videosByCategory + (category to merged),
+                                    nextPageByCategory = cur.nextPageByCategory + (category to page.nextPage),
+                                    isLoadingMore = false
+                                )
+                            }
+                        }
+                        .onFailure {
+                            _home.update { it.copy(isLoadingMore = false) }
+                        }
+                }
+            }
         }
     }
 
@@ -219,14 +353,16 @@ object FeedStore {
                 it.copy(
                     isLoading = cached.isNullOrEmpty(),
                     isRefreshing = forceRefresh && !cached.isNullOrEmpty(),
+                    isLoadingMore = false,
                     errorMessage = null
                 )
             }
-            YouTubeMusicRepository.searchSongs(query)
-                .onSuccess { list ->
+            YouTubeMusicRepository.searchSongsPaged(query, nextPage = null)
+                .onSuccess { page ->
                     _music.update { s ->
                         s.copy(
-                            tracksByKey = s.tracksByKey + (key to list),
+                            tracksByKey = s.tracksByKey + (key to page.items),
+                            nextPageByKey = s.nextPageByKey + (key to page.nextPage),
                             isLoading = false,
                             isRefreshing = false,
                             errorMessage = null
@@ -241,6 +377,39 @@ object FeedStore {
                             errorMessage = err.localizedMessage ?: "Gagal memuat musik"
                         )
                     }
+                }
+        }
+    }
+
+    fun loadMoreMusic() {
+        val state = _music.value
+        if (!state.isSearchMode && state.selectedMood == MOOD_OFFLINE) return
+        if (state.isLoading || state.isRefreshing || state.isLoadingMore) return
+        val key = state.currentKey
+        val nextPage = state.nextPageByKey[key] ?: return
+
+        val query = if (state.isSearchMode) {
+            state.searchQuery
+        } else {
+            musicMoodQueries.firstOrNull { it.first == state.selectedMood }?.second ?: state.selectedMood
+        }
+
+        scope.launch {
+            _music.update { it.copy(isLoadingMore = true) }
+            YouTubeMusicRepository.searchSongsPaged(query, nextPage)
+                .onSuccess { page ->
+                    _music.update { cur ->
+                        val existing = cur.tracksByKey[key].orEmpty()
+                        val merged = (existing + page.items).distinctBy { it.url }
+                        cur.copy(
+                            tracksByKey = cur.tracksByKey + (key to merged),
+                            nextPageByKey = cur.nextPageByKey + (key to page.nextPage),
+                            isLoadingMore = false
+                        )
+                    }
+                }
+                .onFailure {
+                    _music.update { it.copy(isLoadingMore = false) }
                 }
         }
     }

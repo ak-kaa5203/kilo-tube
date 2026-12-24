@@ -5,6 +5,7 @@ import androidx.media3.common.MimeTypes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.Image
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.channel.ChannelInfo
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
@@ -20,45 +21,85 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
 import java.util.Locale
 
+data class PagedVideos(
+    val items: List<VideoCardItem>,
+    val nextPage: Page?
+)
+
 object YouTubeRepository {
     private val service = ServiceList.YouTube
 
-    suspend fun getTrending(): Result<List<VideoCardItem>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val kioskList = service.kioskList
-            val defaultKioskId = kioskList.defaultKioskId
-            val extractor = kioskList.getExtractorById(defaultKioskId, null)
-            extractor.fetchPage()
-            val info = KioskInfo.getInfo(extractor)
-            val items = info.relatedItems
-                .filterIsInstance<StreamInfoItem>()
-                .filterNot { it.isShortFormContent }
-                .map { it.toCardItem() }
-            if (items.isNotEmpty()) items else searchVideosSync("musik indonesia terbaru")
-        }.recoverCatching {
-            searchVideosSync("trending indonesia")
+    suspend fun getTrendingPaged(nextPage: Page? = null): Result<PagedVideos> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val kioskList = service.kioskList
+                val defaultKioskId = kioskList.defaultKioskId
+                if (nextPage == null) {
+                    val extractor = kioskList.getExtractorById(defaultKioskId, null)
+                    extractor.fetchPage()
+                    val info = KioskInfo.getInfo(extractor)
+                    val items = info.relatedItems
+                        .filterIsInstance<StreamInfoItem>()
+                        .filterNot { it.isShortFormContent }
+                        .map { it.toCardItem() }
+                    if (items.isNotEmpty()) {
+                        PagedVideos(items = items, nextPage = info.nextPage)
+                    } else {
+                        searchVideosSyncPaged("trending indonesia", null)
+                    }
+                } else {
+                    val handler = kioskList.getListLinkHandlerFactoryByType(defaultKioskId)
+                        .fromId(defaultKioskId)
+                    val more = KioskInfo.getMoreItems(service, handler.url, nextPage)
+                    PagedVideos(
+                        items = more.items
+                            .filterNot { it.isShortFormContent }
+                            .map { it.toCardItem() },
+                        nextPage = more.nextPage
+                    )
+                }
+            }.recoverCatching {
+                if (nextPage == null) searchVideosSyncPaged("trending indonesia", null)
+                else throw it
+            }
         }
-    }
 
-    suspend fun searchVideos(query: String): Result<List<VideoCardItem>> = withContext(Dispatchers.IO) {
-        runCatching {
-            searchVideosSync(query)
+    suspend fun searchVideosPaged(query: String, nextPage: Page? = null): Result<PagedVideos> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                searchVideosSyncPaged(query, nextPage)
+            }
         }
-    }
 
-    private fun searchVideosSync(query: String): List<VideoCardItem> {
+    private fun searchVideosSyncPaged(query: String, nextPage: Page?): PagedVideos {
         val searchHandler = service.searchQHFactory.fromQuery(
             query,
             listOf("videos"),
             ""
         )
-        val extractor = service.getSearchExtractor(searchHandler)
-        extractor.fetchPage()
-        val info = SearchInfo.getInfo(extractor)
-        return info.relatedItems
-            .filterIsInstance<StreamInfoItem>()
-            .map { it.toCardItem() }
+        return if (nextPage == null) {
+            val extractor = service.getSearchExtractor(searchHandler)
+            extractor.fetchPage()
+            val info = SearchInfo.getInfo(extractor)
+            PagedVideos(
+                items = info.relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+                    .map { it.toCardItem() },
+                nextPage = info.nextPage
+            )
+        } else {
+            val more = SearchInfo.getMoreItems(service, searchHandler, nextPage)
+            PagedVideos(
+                items = more.items
+                    .filterIsInstance<StreamInfoItem>()
+                    .map { it.toCardItem() },
+                nextPage = more.nextPage
+            )
+        }
     }
+
+    suspend fun searchVideos(query: String): Result<List<VideoCardItem>> =
+        searchVideosPaged(query, null).map { it.items }
 
     suspend fun getVideoDetail(videoUrl: String): Result<VideoDetail> = withContext(Dispatchers.IO) {
         runCatching {

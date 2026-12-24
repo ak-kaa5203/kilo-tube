@@ -68,6 +68,7 @@ Dibangun dari nol menggunakan pendekatan **Agile** (iterasi pendek, fitur utama 
 - [x] Refresh manual lewat **pull-to-refresh** (`PullToRefreshBox` Material 3) atau **tap logo / tab aktif** di TopAppBar (+ auto-scroll ke atas)
 - [x] Fix **original audio track** (`AudioTrackType.ORIGINAL` prioritas utama dibanding auto-dubbed) + **Audio Track Picker** di player (muncul jika >1 bahasa)
 - [x] Fix **deskripsi, komentar, & bio channel** dari tag HTML mentah (`HtmlCompat.fromHtml`)
+- [x] **Infinite scroll pagination** di semua feed (`Untuk Kamu` via InnerTube `continuationToken`, `Trending`, kategori video, & tab `Musik` via NewPipeExtractor `nextPage`) + dedup & spinner bawah
 - [ ] *Background playback* dengan `MediaSessionService` + notifikasi kontrol media
 - [ ] *Picture-in-Picture (PiP)* otomatis saat keluar layar player
 - [ ] Gesture player (double-tap seek ±10s, swipe volume/brightness)

@@ -53,6 +53,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -124,6 +127,22 @@ fun HomeScreen(
                 listState.firstVisibleItemScrollOffset
             )
         }
+    }
+
+    // Infinite scroll: load next batch when nearing bottom of list
+    LaunchedEffect(listState, session) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: return@snapshotFlow null
+            last to info.totalItemsCount
+        }
+            .filterNotNull()
+            .distinctUntilChanged()
+            .collect { (lastVisible, totalCount) ->
+                if (totalCount > 0 && lastVisible >= totalCount - 4) {
+                    FeedStore.loadMoreHome(session)
+                }
+            }
     }
 
     fun triggerManualRefresh() {
@@ -303,6 +322,18 @@ fun HomeScreen(
                                     onClick = { onVideoClick(item) },
                                     onChannelClick = onOpenChannel
                                 )
+                            }
+                            if (feedState.isLoadingMore) {
+                                item {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 20.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(26.dp), strokeWidth = 2.5.dp)
+                                    }
+                                }
                             }
                         }
                     }

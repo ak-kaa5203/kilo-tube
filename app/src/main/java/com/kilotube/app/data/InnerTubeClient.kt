@@ -15,6 +15,11 @@ data class AccountProfile(
     val avatarUrl: String?
 )
 
+data class PagedHomeFeed(
+    val items: List<VideoCardItem>,
+    val continuationToken: String?
+)
+
 object InnerTubeClient {
     private const val TAG = "KiloTubeInnerTube"
     private const val BASE_URL = "https://www.youtube.com/youtubei/v1"
@@ -82,22 +87,57 @@ object InnerTubeClient {
             }
         }
 
-    suspend fun fetchHomeFeed(session: AccountSession): Result<List<VideoCardItem>> =
+    suspend fun fetchHomeFeed(
+        session: AccountSession,
+        continuationToken: String? = null
+    ): Result<PagedHomeFeed> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val payload = JSONObject()
-                    .put("context", buildContext())
-                    .put("browseId", "FEwhat_to_watch")
+                val payload = JSONObject().put("context", buildContext()).apply {
+                    if (continuationToken.isNullOrBlank()) {
+                        put("browseId", "FEwhat_to_watch")
+                    } else {
+                        put("continuation", continuationToken)
+                    }
+                }
                 val root = post("browse", payload, session)
                 val videos = mutableListOf<VideoCardItem>()
                 val seenIds = mutableSetOf<String>()
                 collectVideoRenderers(root, videos, seenIds)
-                if (videos.isEmpty()) {
+                val nextToken = findContinuationToken(root)
+                if (videos.isEmpty() && continuationToken.isNullOrBlank()) {
                     throw IllegalStateException("Feed personal kosong atau sesi perlu login ulang")
                 }
-                videos
+                PagedHomeFeed(items = videos, continuationToken = nextToken)
             }
         }
+
+    private fun findContinuationToken(node: Any?): String? {
+        when (node) {
+            is JSONObject -> {
+                if (node.has("continuationCommand")) {
+                    val token = node.optJSONObject("continuationCommand")
+                        ?.optString("token")
+                        ?.takeIf { it.isNotBlank() }
+                    if (token != null) return token
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (k.contains("adSlot", ignoreCase = true)) continue
+                    val found = findContinuationToken(node.opt(k))
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in node.length() - 1 downTo 0) {
+                    val found = findContinuationToken(node.opt(i))
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
 
     private fun collectVideoRenderers(
         node: Any?,
