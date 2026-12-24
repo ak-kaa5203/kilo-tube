@@ -51,7 +51,13 @@ Dibangun dari nol menggunakan pendekatan **Agile** (iterasi pendek, fitur utama 
 - [x] `MusicMiniPlayer` (docked di atas nav bar) + `FullMusicPlayerSheet` (blur artwork, tab Sampul / Lirik sync tap-to-seek, slider, sheet Antrean)
 - [x] Upgrade **Better Lyrics** (`lyrics-api.boidu.dev/getLyrics` — parser TTML word-by-word + smooth 60ms ticker + highlight per kata + badge sumber, fallback otomatis ke LRCLIB)
 
-### Sprint 4 — Pengalaman Pemakaian Harian
+### Sprint 4 — Download Offline ala Spotify (Opt-in)
+- [x] `OfflineMusicManager`: chunked download 4 MB via `playbackClient` (anti-throttle & anti-403) + progress real-time + simpan audio, sampul, & lirik Better Lyrics/LRCLIB di `filesDir/offline_music/`
+- [x] Auto-offline playback di `MusicPlayerController` (0 KB kuota, jalan di mode pesawat)
+- [x] Tombol Download/Hapus di tiap baris lagu & Full Player + label **`Offline • 0 KB kuota`**
+- [x] Chip **`Tersimpan (N)`** di tab `Musik` dengan total MB terpakai, hapus satuan, & dialog hapus semua
+
+### Sprint 5 — Pengalaman Pemakaian Harian
 - [ ] *Background playback* dengan `MediaSessionService` + notifikasi kontrol media
 - [ ] *Picture-in-Picture (PiP)* otomatis saat keluar layar player
 - [ ] Gesture player (double-tap seek ±10s, swipe volume/brightness)

@@ -15,7 +15,9 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import java.io.File
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +43,7 @@ data class MusicPlayerState(
     val shuffleEnabled: Boolean = false,
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val bitrateKbps: Int = 0,
+    val isPlayingOffline: Boolean = false,
     val errorMessage: String? = null,
     val lyrics: TrackLyrics? = null,
     val isLoadingLyrics: Boolean = false,
@@ -147,6 +150,52 @@ object MusicPlayerController {
 
         resolveJob?.cancel()
         resolveJob = scope.launch {
+            // Instant offline playback when the song has been saved by the user
+            val offlineEntry = OfflineMusicManager.getOfflineTrack(track.url)
+            if (offlineEntry != null) {
+                val player = getOrCreatePlayer(ctx)
+                val localUri = Uri.fromFile(File(offlineEntry.audioPath))
+                val artUri = offlineEntry.artworkPath
+                    ?.takeIf { File(it).exists() }
+                    ?.let { Uri.fromFile(File(it)) }
+                val metadata = MediaMetadata.Builder()
+                    .setTitle(track.title)
+                    .setArtist(track.artist)
+                    .setArtworkUri(artUri)
+                    .build()
+                val item = MediaItem.Builder()
+                    .setUri(localUri)
+                    .setMediaId(track.url)
+                    .setMediaMetadata(metadata)
+                    .build()
+                val localSource = ProgressiveMediaSource.Factory(DefaultDataSource.Factory(ctx))
+                    .createMediaSource(item)
+
+                player.setMediaSource(localSource)
+                player.prepare()
+                player.playWhenReady = true
+
+                runCatching {
+                    ctx.startService(Intent(ctx, MusicPlaybackService::class.java))
+                }
+
+                val offlineLyrics = OfflineMusicManager.loadOfflineLyrics(track.url)
+                _state.update {
+                    it.copy(
+                        currentTrack = offlineEntry.toMusicTrack(),
+                        isLoadingTrack = false,
+                        isBuffering = false,
+                        isPlayingOffline = true,
+                        bitrateKbps = 0,
+                        lyrics = offlineLyrics
+                    )
+                }
+                if (offlineLyrics == null) {
+                    loadLyricsFor(track)
+                }
+                return@launch
+            }
+
             YouTubeMusicRepository.resolveAudio(track.url)
                 .onSuccess { resolved ->
                     val player = getOrCreatePlayer(ctx)
@@ -183,6 +232,7 @@ object MusicPlayerController {
                     _state.update {
                         it.copy(
                             isLoadingTrack = false,
+                            isPlayingOffline = false,
                             bitrateKbps = resolved.bitrateKbps,
                             queue = updatedQueue
                         )

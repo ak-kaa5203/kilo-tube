@@ -28,6 +28,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
@@ -54,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -75,6 +78,7 @@ import androidx.media3.common.Player
 import coil3.compose.AsyncImage
 import com.kilotube.app.data.MusicPlayerController
 import com.kilotube.app.data.MusicPlayerState
+import com.kilotube.app.data.OfflineMusicManager
 import com.kilotube.app.data.formatDuration
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -205,6 +209,10 @@ fun FullMusicPlayerSheet(
     onCollapse: () -> Unit
 ) {
     val track = state.currentTrack ?: return
+    val offlineTracks by OfflineMusicManager.tracks.collectAsState()
+    val downloadingMap by OfflineMusicManager.downloading.collectAsState()
+    val isOfflineSaved = offlineTracks.any { it.url == track.url }
+    val downloadProgress = downloadingMap[track.url]
     var showLyrics by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var isDraggingSlider by remember { mutableStateOf(false) }
@@ -282,7 +290,13 @@ fun FullMusicPlayerSheet(
                         fontWeight = FontWeight.Bold,
                         color = Color(0xCCFFFFFF)
                     )
-                    if (state.bitrateKbps > 0) {
+                    if (state.isPlayingOffline) {
+                        Text(
+                            text = "Offline • 0 KB kuota",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF81C784)
+                        )
+                    } else if (state.bitrateKbps > 0) {
                         Text(
                             text = "${state.bitrateKbps} kbps • Audio-only",
                             style = MaterialTheme.typography.labelSmall,
@@ -291,12 +305,50 @@ fun FullMusicPlayerSheet(
                     }
                 }
 
-                IconButton(onClick = { showQueueSheet = true }) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                        contentDescription = "Antrean",
-                        tint = Color.White
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (downloadProgress != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable { OfflineMusicManager.cancelOrRemove(track.url) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                progress = { downloadProgress },
+                                color = MaterialTheme.colorScheme.primary,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = {
+                                if (isOfflineSaved) {
+                                    OfflineMusicManager.cancelOrRemove(track.url)
+                                } else {
+                                    OfflineMusicManager.downloadTrack(track)
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (isOfflineSaved) {
+                                    Icons.Rounded.DownloadDone
+                                } else {
+                                    Icons.Rounded.Download
+                                },
+                                contentDescription = if (isOfflineSaved) "Hapus offline" else "Simpan offline",
+                                tint = if (isOfflineSaved) Color(0xFF81C784) else Color.White
+                            )
+                        }
+                    }
+
+                    IconButton(onClick = { showQueueSheet = true }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = "Antrean",
+                            tint = Color.White
+                        )
+                    }
                 }
             }
 
