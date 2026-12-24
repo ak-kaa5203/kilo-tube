@@ -62,6 +62,10 @@ Dibangun dari nol menggunakan pendekatan **Agile** (iterasi pendek, fitur utama 
 - [x] **Paket A (Player):** Subtitle / CC (`SingleSampleMediaSource` + picker bahasa), Playback Speed (`0.5x–2.0x`), Double-tap seek ±10s, Fullscreen swipe Brightness/Volume (auto-reset), Auto-PiP & tombol PiP, toggle **`BG Audio`**
 - [x] **Paket B (Sosial & Jelajah):** **Live Chat** di livestream (ikut sesi login Google), **Komentar** (pinned, hearted, badge creator, reply count), **Halaman Channel** (banner, avatar, verified, sub count, deskripsi, video terbaru)
 - [x] **Paket C (Integrasi):** **SponsorBlock** auto-skip + toast, **Return YouTube Dislike**, & **Deep Link / Share Intent** (`youtube.com`, `youtu.be`, `music.youtube.com`, `shorts`)
+
+### Sprint 6 — Reactive Keep-Alive Feed & Manual Refresh
+- [x] `FeedStore` (`StateFlow` singleton): cache feed **Video** & **Musik** per kategori/mood + posisi scroll agar kembali dari Player/Channel/Search instan tanpa re-fetch
+- [x] Refresh manual lewat **pull-to-refresh** (`PullToRefreshBox` Material 3) atau **tap logo / tab aktif** di TopAppBar (+ auto-scroll ke atas)
 - [ ] *Background playback* dengan `MediaSessionService` + notifikasi kontrol media
 - [ ] *Picture-in-Picture (PiP)* otomatis saat keluar layar player
 - [ ] Gesture player (double-tap seek ±10s, swipe volume/brightness)

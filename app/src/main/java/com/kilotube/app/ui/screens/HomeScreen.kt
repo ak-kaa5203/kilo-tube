@@ -17,14 +17,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
@@ -43,14 +43,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,28 +62,23 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.kilotube.app.data.FeedStore
 import com.kilotube.app.data.InnerTubeClient
 import com.kilotube.app.data.SessionManager
 import com.kilotube.app.data.VideoCardItem
-import com.kilotube.app.data.YouTubeRepository
 import com.kilotube.app.ui.components.ModePillSwitcher
 import com.kilotube.app.ui.components.VideoCard
 import kotlinx.coroutines.launch
 
-private const val CATEGORY_HOME_PERSONAL = "Untuk Kamu"
-private const val CATEGORY_TRENDING = "Trending"
-
 private val GUEST_CATEGORIES = listOf(
-    CATEGORY_TRENDING to null,
-    "Musik" to "musik indonesia terbaru",
-    "Gaming" to "gaming indonesia",
-    "Tech" to "review gadget indonesia",
-    "Podcast" to "podcast indonesia"
+    FeedStore.CATEGORY_TRENDING,
+    "Musik",
+    "Gaming",
+    "Tech",
+    "Podcast"
 )
 
-private val LOGGED_IN_CATEGORIES = listOf(
-    CATEGORY_HOME_PERSONAL to null
-) + GUEST_CATEGORIES
+private val LOGGED_IN_CATEGORIES = listOf(FeedStore.CATEGORY_PERSONAL) + GUEST_CATEGORIES
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,29 +91,19 @@ fun HomeScreen(
 ) {
     val scope = rememberCoroutineScope()
     val session by SessionManager.session.collectAsState()
+    val feedState by FeedStore.home.collectAsState()
     val categories = if (session.isLoggedIn) LOGGED_IN_CATEGORIES else GUEST_CATEGORIES
-
-    var selectedCategory by rememberSaveable {
-        mutableStateOf(if (session.isLoggedIn) CATEGORY_HOME_PERSONAL else CATEGORY_TRENDING)
-    }
-    var videos by remember { mutableStateOf<List<VideoCardItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
     var showAccountSheet by remember { mutableStateOf(false) }
 
-    // Keep selected category synced when login/logout state toggles
-    LaunchedEffect(session.isLoggedIn) {
-        selectedCategory = if (session.isLoggedIn) {
-            CATEGORY_HOME_PERSONAL
-        } else if (selectedCategory == CATEGORY_HOME_PERSONAL) {
-            CATEGORY_TRENDING
-        } else {
-            selectedCategory
-        }
-    }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = feedState.scrollIndex,
+        initialFirstVisibleItemScrollOffset = feedState.scrollOffset
+    )
 
-    // Refresh profile details in background if logged in and profile name is empty
+    // Sync login/logout transitions and only fetch if this category is not cached yet
     LaunchedEffect(session.isLoggedIn, session.cookies) {
+        FeedStore.syncAuthState(session)
+        FeedStore.ensureHomeLoaded(session, forceRefresh = false)
         if (session.isLoggedIn && session.accountName.isBlank()) {
             InnerTubeClient.fetchAccountProfile(session)
                 .onSuccess { profile ->
@@ -130,32 +116,19 @@ fun HomeScreen(
         }
     }
 
-    fun loadCategory(category: String) {
-        val query = categories.firstOrNull { it.first == category }?.second
-        scope.launch {
-            isLoading = true
-            errorMessage = null
-            val result = when {
-                category == CATEGORY_HOME_PERSONAL && session.isLoggedIn -> {
-                    InnerTubeClient.fetchHomeFeed(session)
-                }
-                query == null -> YouTubeRepository.getTrending()
-                else -> YouTubeRepository.searchVideos(query)
-            }
-            result
-                .onSuccess { list ->
-                    videos = list
-                    isLoading = false
-                }
-                .onFailure { err ->
-                    errorMessage = err.localizedMessage ?: "Gagal memuat feed"
-                    isLoading = false
-                }
+    // Persist scroll position when leaving Home so returning feels instant
+    DisposableEffect(listState) {
+        onDispose {
+            FeedStore.saveHomeScroll(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset
+            )
         }
     }
 
-    LaunchedEffect(selectedCategory, session.isLoggedIn, session.cookies) {
-        loadCategory(selectedCategory)
+    fun triggerManualRefresh() {
+        FeedStore.ensureHomeLoaded(session, forceRefresh = true)
+        scope.launch { listState.animateScrollToItem(0) }
     }
 
     Scaffold(
@@ -165,19 +138,36 @@ fun HomeScreen(
                     containerColor = MaterialTheme.colorScheme.background
                 ),
                 title = {
-                    ModePillSwitcher(
-                        isMusicSelected = false,
-                        onSelectVideo = {},
-                        onSelectMusic = onSwitchToMusic
-                    )
-                },
-                actions = {
-                    IconButton(onClick = { loadCategory(selectedCategory) }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Muat ulang"
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Tapping the logo triggers an explicit manual refresh + scroll to top
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = RoundedCornerShape(9.dp),
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clickable { triggerManualRefresh() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Refresh beranda",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        ModePillSwitcher(
+                            isMusicSelected = false,
+                            onSelectVideo = { triggerManualRefresh() },
+                            onSelectMusic = onSwitchToMusic
                         )
                     }
+                },
+                actions = {
                     IconButton(onClick = onOpenSearch) {
                         Icon(
                             imageVector = Icons.Rounded.Search,
@@ -231,83 +221,89 @@ fun HomeScreen(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(categories) { (label, _) ->
+                items(categories) { label ->
                     FilterChip(
-                        selected = selectedCategory == label,
+                        selected = feedState.selectedCategory == label,
                         onClick = {
-                            if (selectedCategory != label) {
-                                selectedCategory = label
-                            }
+                            FeedStore.selectHomeCategory(label, session)
+                            scope.launch { listState.scrollToItem(0) }
                         },
                         label = { Text(label) }
                     )
                 }
             }
 
-            when {
-                isLoading -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            CircularProgressIndicator()
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "Memuat $selectedCategory...",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+            PullToRefreshBox(
+                isRefreshing = feedState.isRefreshing,
+                onRefresh = { FeedStore.ensureHomeLoaded(session, forceRefresh = true) },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                when {
+                    feedState.isLoading && feedState.currentVideos.isEmpty() -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator()
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "Memuat ${feedState.selectedCategory}...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
-                }
 
-                errorMessage != null -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = "Waduh, gagal memuat video",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = errorMessage.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(modifier = Modifier.height(16.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(onClick = { loadCategory(selectedCategory) }) {
-                                    Text("Coba lagi")
-                                }
-                                if (selectedCategory == CATEGORY_HOME_PERSONAL) {
-                                    OutlinedButton(onClick = onOpenLogin) {
-                                        Text("Login ulang")
+                    feedState.errorMessage != null && feedState.currentVideos.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "Waduh, gagal memuat video",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = feedState.errorMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(onClick = { FeedStore.ensureHomeLoaded(session, forceRefresh = true) }) {
+                                        Text("Coba lagi")
+                                    }
+                                    if (feedState.selectedCategory == FeedStore.CATEGORY_PERSONAL) {
+                                        OutlinedButton(onClick = onOpenLogin) {
+                                            Text("Login ulang")
+                                        }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                else -> {
-                    LazyColumn(
-                        contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(videos, key = { it.url }) { item ->
-                            VideoCard(
-                                item = item,
-                                onClick = { onVideoClick(item) },
-                                onChannelClick = onOpenChannel
-                            )
+                    else -> {
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(feedState.currentVideos, key = { it.url }) { item ->
+                                VideoCard(
+                                    item = item,
+                                    onClick = { onVideoClick(item) },
+                                    onChannelClick = onOpenChannel
+                                )
+                            }
                         }
                     }
                 }
@@ -417,7 +413,7 @@ fun HomeScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Logout,
+                        imageVector = Icons.AutoMirrored.Rounded.Logout,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )

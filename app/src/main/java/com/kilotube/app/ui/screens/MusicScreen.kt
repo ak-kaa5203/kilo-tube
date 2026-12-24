@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -47,14 +48,15 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,28 +70,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.kilotube.app.data.FeedStore
 import com.kilotube.app.data.MusicPlayerController
 import com.kilotube.app.data.MusicTrack
 import com.kilotube.app.data.OfflineMusicManager
+import com.kilotube.app.data.OfflineTrack
 import com.kilotube.app.data.SessionManager
-import com.kilotube.app.data.YouTubeMusicRepository
 import com.kilotube.app.data.formatBytes
 import com.kilotube.app.data.formatDuration
 import com.kilotube.app.ui.components.ModePillSwitcher
 import kotlinx.coroutines.launch
-
-private const val MOOD_OFFLINE = "Tersimpan"
-
-private val MUSIC_MOODS = listOf(
-    "Pop Indo" to "lagu pop indonesia terbaru",
-    "Trending" to "top songs indonesia 2026",
-    "Galau" to "lagu galau indonesia",
-    "Santai" to "lagu santai akustik indonesia",
-    "Lo-Fi" to "lofi chill beats",
-    "J-Pop" to "jpop popular hits",
-    "Rock" to "rock hits",
-    "EDM" to "electronic dance music hits"
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,41 +90,38 @@ fun MusicScreen(
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
     val session by SessionManager.session.collectAsState()
+    val musicState by FeedStore.music.collectAsState()
     val playerState by MusicPlayerController.state.collectAsState()
     val offlineTracks by OfflineMusicManager.tracks.collectAsState()
     val downloadingMap by OfflineMusicManager.downloading.collectAsState()
     val downloadErrors by OfflineMusicManager.errors.collectAsState()
 
-    var selectedMood by rememberSaveable { mutableStateOf(MUSIC_MOODS.first().first) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var isSearchMode by rememberSaveable { mutableStateOf(false) }
-    var tracks by remember { mutableStateOf<List<MusicTrack>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
 
-    val showingOffline = !isSearchMode && selectedMood == MOOD_OFFLINE
+    val showingOffline = !musicState.isSearchMode && musicState.selectedMood == FeedStore.MOOD_OFFLINE
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = musicState.scrollIndex,
+        initialFirstVisibleItemScrollOffset = musicState.scrollOffset
+    )
 
-    fun loadSongs(query: String) {
-        scope.launch {
-            isLoading = true
-            errorMessage = null
-            YouTubeMusicRepository.searchSongs(query)
-                .onSuccess { list ->
-                    tracks = list
-                    isLoading = false
-                }
-                .onFailure { err ->
-                    errorMessage = err.localizedMessage ?: "Gagal memuat musik"
-                    isLoading = false
-                }
+    // Only fetches if current mood/search key is not cached yet
+    LaunchedEffect(Unit) {
+        FeedStore.ensureMusicLoaded(forceRefresh = false)
+    }
+
+    DisposableEffect(listState) {
+        onDispose {
+            FeedStore.saveMusicScroll(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset
+            )
         }
     }
 
-    LaunchedEffect(selectedMood) {
-        if (!isSearchMode && selectedMood != MOOD_OFFLINE) {
-            val q = MUSIC_MOODS.firstOrNull { it.first == selectedMood }?.second ?: selectedMood
-            loadSongs(q)
+    fun triggerManualRefresh() {
+        if (!showingOffline) {
+            FeedStore.ensureMusicLoaded(forceRefresh = true)
+            scope.launch { listState.animateScrollToItem(0) }
         }
     }
 
@@ -145,11 +132,34 @@ fun MusicScreen(
                     containerColor = MaterialTheme.colorScheme.background
                 ),
                 title = {
-                    ModePillSwitcher(
-                        isMusicSelected = true,
-                        onSelectVideo = onSwitchToVideo,
-                        onSelectMusic = {}
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Tapping the logo triggers explicit refresh + scroll to top
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clickable { triggerManualRefresh() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MusicNote,
+                                    contentDescription = "Refresh musik",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        ModePillSwitcher(
+                            isMusicSelected = true,
+                            onSelectVideo = onSwitchToVideo,
+                            onSelectMusic = { triggerManualRefresh() }
+                        )
+                    }
                 },
                 actions = {
                     if (session.isLoggedIn) {
@@ -191,8 +201,8 @@ fun MusicScreen(
                 .padding(innerPadding)
         ) {
             TextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
+                value = musicState.searchQuery,
+                onValueChange = { FeedStore.updateMusicSearchQuery(it) },
                 placeholder = { Text("Cari lagu, artis, atau album...") },
                 singleLine = true,
                 shape = RoundedCornerShape(28.dp),
@@ -206,18 +216,8 @@ fun MusicScreen(
                     Icon(Icons.Rounded.Search, contentDescription = null)
                 },
                 trailingIcon = {
-                    if (searchQuery.isNotEmpty() || isSearchMode) {
-                        IconButton(
-                            onClick = {
-                                searchQuery = ""
-                                isSearchMode = false
-                                if (selectedMood != MOOD_OFFLINE) {
-                                    val q = MUSIC_MOODS.firstOrNull { it.first == selectedMood }?.second
-                                        ?: MUSIC_MOODS.first().second
-                                    loadSongs(q)
-                                }
-                            }
-                        ) {
+                    if (musicState.searchQuery.isNotEmpty() || musicState.isSearchMode) {
+                        IconButton(onClick = { FeedStore.resetMusicSearch() }) {
                             Icon(Icons.Rounded.Close, contentDescription = "Reset")
                         }
                     }
@@ -225,12 +225,8 @@ fun MusicScreen(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
                     onSearch = {
-                        val trimmed = searchQuery.trim()
-                        if (trimmed.isNotEmpty()) {
-                            keyboard?.hide()
-                            isSearchMode = true
-                            loadSongs(trimmed)
-                        }
+                        keyboard?.hide()
+                        FeedStore.searchMusic(musicState.searchQuery)
                     }
                 ),
                 modifier = Modifier
@@ -245,11 +241,7 @@ fun MusicScreen(
                 item {
                     FilterChip(
                         selected = showingOffline,
-                        onClick = {
-                            isSearchMode = false
-                            searchQuery = ""
-                            selectedMood = MOOD_OFFLINE
-                        },
+                        onClick = { FeedStore.selectMusicMood(FeedStore.MOOD_OFFLINE) },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Rounded.OfflinePin,
@@ -259,21 +251,19 @@ fun MusicScreen(
                         },
                         label = {
                             Text(
-                                if (offlineTracks.isEmpty()) MOOD_OFFLINE
-                                else "$MOOD_OFFLINE (${offlineTracks.size})"
+                                if (offlineTracks.isEmpty()) FeedStore.MOOD_OFFLINE
+                                else "${FeedStore.MOOD_OFFLINE} (${offlineTracks.size})"
                             )
                         }
                     )
                 }
 
-                items(MUSIC_MOODS) { (label, query) ->
+                items(FeedStore.musicMoodQueries) { (label, _) ->
                     FilterChip(
-                        selected = !isSearchMode && selectedMood == label,
+                        selected = !musicState.isSearchMode && musicState.selectedMood == label,
                         onClick = {
-                            isSearchMode = false
-                            searchQuery = ""
-                            selectedMood = label
-                            loadSongs(query)
+                            FeedStore.selectMusicMood(label)
+                            scope.launch { listState.scrollToItem(0) }
                         },
                         label = { Text(label) }
                     )
@@ -295,87 +285,85 @@ fun MusicScreen(
                     onClearAll = { showClearDialog = true }
                 )
             } else {
-                when {
-                    isLoading -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator()
-                                Spacer(modifier = Modifier.height(10.dp))
-                                Text(
-                                    text = "Memuat lagu dari YouTube Music...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    errorMessage != null -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = errorMessage.orEmpty(),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(14.dp))
-                                Button(
-                                    onClick = {
-                                        val q = if (isSearchMode && searchQuery.isNotBlank()) {
-                                            searchQuery.trim()
-                                        } else {
-                                            MUSIC_MOODS.firstOrNull { it.first == selectedMood }?.second
-                                                ?: MUSIC_MOODS.first().second
-                                        }
-                                        loadSongs(q)
-                                    }
-                                ) {
-                                    Text("Coba lagi")
+                PullToRefreshBox(
+                    isRefreshing = musicState.isRefreshing,
+                    onRefresh = { FeedStore.ensureMusicLoaded(forceRefresh = true) },
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    when {
+                        musicState.isLoading && musicState.currentTracks.isEmpty() -> {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    CircularProgressIndicator()
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Text(
+                                        text = "Memuat lagu dari YouTube Music...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
                             }
                         }
-                    }
 
-                    else -> {
-                        LazyColumn(
-                            contentPadding = PaddingValues(bottom = 16.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            items(tracks, key = { it.url }) { track ->
-                                val isCurrent = playerState.currentTrack?.url == track.url
-                                val isSaved = offlineTracks.any { it.url == track.url }
-                                val dlProgress = downloadingMap[track.url]
-                                val dlError = downloadErrors[track.url]
-
-                                MusicTrackRow(
-                                    track = track,
-                                    isPlayingCurrent = isCurrent,
-                                    isOfflineSaved = isSaved,
-                                    downloadProgress = dlProgress,
-                                    downloadError = dlError,
-                                    onClick = {
-                                        MusicPlayerController.playTrack(
-                                            track = track,
-                                            queue = tracks,
-                                            openFullPlayer = true
-                                        )
-                                    },
-                                    onDownloadClick = {
-                                        if (dlProgress != null || isSaved) {
-                                            OfflineMusicManager.cancelOrRemove(track.url)
-                                        } else {
-                                            OfflineMusicManager.downloadTrack(track)
-                                        }
+                        musicState.errorMessage != null && musicState.currentTracks.isEmpty() -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = musicState.errorMessage.orEmpty(),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Spacer(modifier = Modifier.height(14.dp))
+                                    Button(onClick = { FeedStore.ensureMusicLoaded(forceRefresh = true) }) {
+                                        Text("Coba lagi")
                                     }
-                                )
+                                }
+                            }
+                        }
+
+                        else -> {
+                            val tracks = musicState.currentTracks
+                            LazyColumn(
+                                state = listState,
+                                contentPadding = PaddingValues(bottom = 16.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(tracks, key = { it.url }) { track ->
+                                    val isCurrent = playerState.currentTrack?.url == track.url
+                                    val isSaved = offlineTracks.any { it.url == track.url }
+                                    val dlProgress = downloadingMap[track.url]
+                                    val dlError = downloadErrors[track.url]
+
+                                    MusicTrackRow(
+                                        track = track,
+                                        isPlayingCurrent = isCurrent,
+                                        isOfflineSaved = isSaved,
+                                        downloadProgress = dlProgress,
+                                        downloadError = dlError,
+                                        onClick = {
+                                            MusicPlayerController.playTrack(
+                                                track = track,
+                                                queue = tracks,
+                                                openFullPlayer = true
+                                            )
+                                        },
+                                        onDownloadClick = {
+                                            if (dlProgress != null || isSaved) {
+                                                OfflineMusicManager.cancelOrRemove(track.url)
+                                            } else {
+                                                OfflineMusicManager.downloadTrack(track)
+                                            }
+                                        }
+                                    )
+                                }
                             }
                         }
                     }
@@ -414,7 +402,7 @@ fun MusicScreen(
 
 @Composable
 private fun OfflineLibraryView(
-    offlineTracks: List<com.kilotube.app.data.OfflineTrack>,
+    offlineTracks: List<OfflineTrack>,
     currentTrackUrl: String?,
     onPlay: (MusicTrack, List<MusicTrack>) -> Unit,
     onRemove: (String) -> Unit,
