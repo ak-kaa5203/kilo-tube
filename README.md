@@ -13,10 +13,12 @@ A clean, lightweight, ad-free Android YouTube client built from scratch using **
 - **Video / Audio Playback:** AndroidX Media3 ExoPlayer (`1.8.0`) — adaptive video+audio merge (`MergingMediaSource`) with automatic muxed fallback
 - **Build:** AGP `8.13.2`, Kotlin `2.5.0`, Gradle `8.14.x`, `compileSdk 36`, `minSdk 26`
 
-## Current Status — Sprint 1 (MVP Core)
-- [x] **Home / Trending** feed with category filter chips (`Trending`, `Musik`, `Gaming`, `Tech`, `Podcast`)
+## Current Status — Sprint 3 (Unified YouTube + YouTube Music)
+- [x] **Home / Trending & Personalized Feed** (`Untuk Kamu` when signed in via `InnerTubeClient`) with category chips (`Trending`, `Musik`, `Gaming`, `Tech`, `Podcast`)
+- [x] **Google WebView Login & Logout** with local **Android Keystore AES-256-GCM** encrypted session storage
+- [x] **Integrated YouTube Music (`KiloMusic` tab)** — `music.youtube.com` song search, mood chips, **audio-only** streaming, persistent **Mini-Player**, **Full Music Player** with blurred artwork, **synced LRCLIB lyrics** (tap-to-seek), queue sheet, shuffle/repeat, and **`MediaSessionService` background playback** (lockscreen/notification controls)
 - [x] **YouTube Search** with quick suggestion chips
-- [x] **Media3 Player** with adaptive HD video + audio merging, automatic muxed fallback, quality picker (`ModalBottomSheet`), fullscreen landscape toggle, channel details, expandable description, and related videos
+- [x] **Media3 Video Player** with adaptive HD video + audio merging, automatic muxed/HLS fallback, quality picker (`ModalBottomSheet`), fullscreen landscape toggle, channel details, expandable description, and related videos
 
 See [`PROJECT_NOTES.md`](PROJECT_NOTES.md) for the full Agile sprint backlog (Sprint 2: background play / `MediaSessionService` / PiP / gestures, Sprint 3: Room DB local history & subscriptions, Sprint 4: SponsorBlock / RYD / DeArrow / LRCLIB).
 

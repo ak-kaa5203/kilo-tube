@@ -80,6 +80,7 @@ import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
+import com.kilotube.app.data.MusicPlayerController
 import com.kilotube.app.data.OkHttpDownloader
 import com.kilotube.app.data.VideoCardItem
 import com.kilotube.app.data.VideoDetail
@@ -244,6 +245,7 @@ fun PlayerScreen(
 
     // Fetch video details whenever currentUrl changes
     LaunchedEffect(currentUrl, reloadNonce) {
+        MusicPlayerController.pause()
         isLoading = true
         errorMessage = null
         playerError = null

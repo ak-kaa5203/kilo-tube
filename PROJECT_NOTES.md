@@ -44,7 +44,13 @@ Dibangun dari nol menggunakan pendekatan **Agile** (iterasi pendek, fitur utama 
 - [x] `LoginScreen`: WebView login resmi Google, auto-capture sesi saat tiba di `youtube.com`
 - [x] `HomeScreen`: tombol Login / avatar akun di TopBar, bottom sheet profil (Ganti Akun & Logout), chip **Untuk Kamu** otomatis aktif saat login
 
-### Sprint 3 — Pengalaman Pemakaian Harian
+### Sprint 3 — Gabungan YouTube + YouTube Music (1 APK)
+- [x] Bottom Navigation terpadu (`Beranda` | `Musik` | `Cari`) dengan sesi akun yang sama
+- [x] `YouTubeMusicRepository`: cari lagu via `MUSIC_SONGS` (`music.youtube.com`), stream audio-only hemat kuota, & **lirik sync LRCLIB**
+- [x] `MusicPlayerController` + `MusicPlaybackService` (`MediaSessionService`): background play, kontrol notifikasi/lockscreen, shuffle, repeat, auto-next, otomatis jeda saat putar video
+- [x] `MusicMiniPlayer` (docked di atas nav bar) + `FullMusicPlayerSheet` (blur artwork, tab Sampul / Lirik sync tap-to-seek, slider, sheet Antrean)
+
+### Sprint 4 — Pengalaman Pemakaian Harian
 - [ ] *Background playback* dengan `MediaSessionService` + notifikasi kontrol media
 - [ ] *Picture-in-Picture (PiP)* otomatis saat keluar layar player
 - [ ] Gesture player (double-tap seek ±10s, swipe volume/brightness)
