@@ -1,0 +1,55 @@
+# KiloTube — Android YouTube Client (Agile Blueprint)
+
+Dibangun dari nol menggunakan pendekatan **Agile** (iterasi pendek, fitur utama jalan dulu di HP fisik).
+
+## Device Target (Test)
+- **Model:** POCO F4 (`22021211RG` / `munch`)
+- **OS:** Android 16 (LineageOS 23.2, `arm64-v8a`)
+
+## Tech Stack (Pilihan #1 — Native Android Modern)
+- **Bahasa & UI:** Kotlin + Jetpack Compose + Material 3 (Dynamic Color / Material You)
+- **Image Loader:** Coil 3 (`coil-compose` + `coil-network-okhttp`)
+- **YouTube Data & Stream Extractor:** `NewPipeExtractor` (`com.github.TeamNewPipe:NewPipeExtractor:v0.27.2` via JitPack)
+- **HTTP Client:** OkHttp (custom `Downloader` untuk NewPipeExtractor)
+- **Video & Audio Player:** AndroidX Media3 / ExoPlayer (`MergingMediaSource` untuk 1080p+ adaptive video+audio, fallback muxed)
+- **Navigasi & State:** Navigation Compose + ViewModel + StateFlow (Coroutines)
+- **Desugaring:** `desugar_jdk_libs_nio` (agar API Java modern NewPipeExtractor aman di semua versi Android)
+
+## Catatan Arsitektur & Tantangan
+1. **Stream Adaptif (1080p+):** Di atas 720p, YouTube mengirim stream video dan audio secara terpisah — player wajib menggabungkannya dengan `MergingMediaSource` (atau fallback ke muxed video+audio bila stream adaptif tidak tersedia).
+2. **Perubahan YouTube (throttling / signature / PO token):** Mengandalkan `NewPipeExtractor` supaya cukup update versi dependency ketika komunitas merilis patch.
+3. **Inisialisasi NewPipeExtractor:** Cukup sekali di `Application.onCreate()` dengan custom `OkHttpDownloader` + `Localization("ID", "id")` / `ContentCountry("ID")`.
+4. **Distribusi:** Khusus belajar / pemakaian pribadi / open-source (tidak untuk Google Play Store).
+
+---
+
+## Backlog Agile (Sprint Roadmap)
+
+### Sprint 0 — Foundation & Toolchain
+- [x] Siapkan JDK 21, Gradle 8.14.9, & Android SDK API 36 lokal tanpa merusak sistem
+- [x] Catat blueprint & backlog (`PROJECT_NOTES.md`)
+- [x] Scaffold proyek Gradle + Kotlin `2.5.0` + AGP `8.13.2` + Compose BOM `2026.02.01` + Material 3
+
+### Sprint 1 — MVP Core (Target: Jalan di HP!)
+- [x] Layer data: `OkHttpDownloader` + `YouTubeRepository` (Trending, Search, Stream Details via `NewPipeExtractor v0.27.2`)
+- [x] Layar **Home / Trending** dengan thumbnail Coil 3, judul, channel, durasi, views, & chip kategori
+- [x] Layar **Search** (query YouTube + chip saran cepat)
+- [x] Layar **Player**: Media3 / ExoPlayer memutar video + audio (adaptive merge + fallback muxed), kontrol play/pause/seek, fullscreen toggle, pilih kualitas dasar, detail video & daftar *Up Next / Related*
+- [x] Build `app-debug.apk` (25 MB, `BUILD SUCCESSFUL`) → `adb install` ke POCO F4 (`Success`)
+
+### Sprint 2 — Pengalaman Pemakaian Harian
+- [ ] *Background playback* dengan `MediaSessionService` + notifikasi kontrol media
+- [ ] *Picture-in-Picture (PiP)* otomatis saat keluar layar player
+- [ ] Gesture player (double-tap seek ±10s, swipe volume/brightness)
+- [ ] Mini-player yang tetap jalan saat browsing
+
+### Sprint 3 — Data Lokal (Tanpa Login Google)
+- [ ] Room DB: History tontonan, Subscriptions / Bookmark channel lokal, Playlist lokal
+- [ ] DataStore: preferensi kualitas default, tema gelap/dinamis, negara konten
+- [ ] Import subscription dari Google Takeout / NewPipe JSON
+
+### Sprint 4 — Ekosistem API Publik (Bonus)
+- [ ] SponsorBlock API (auto-skip sponsor, intro, outro)
+- [ ] Return YouTube Dislike API
+- [ ] DeArrow API (judul & thumbnail anti-clickbait)
+- [ ] Mode Audio / Musik + LRCLIB (lirik tersinkronisasi)

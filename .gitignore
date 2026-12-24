@@ -1,0 +1,24 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local Android config & signing keys
+local.properties
+*.jks
+*.keystore
+keystore.properties
+
+# Binaries & APKs
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# IDE files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
