@@ -66,6 +66,8 @@ Dibangun dari nol menggunakan pendekatan **Agile** (iterasi pendek, fitur utama 
 ### Sprint 6 — Reactive Keep-Alive Feed & Manual Refresh
 - [x] `FeedStore` (`StateFlow` singleton): cache feed **Video** & **Musik** per kategori/mood + posisi scroll agar kembali dari Player/Channel/Search instan tanpa re-fetch
 - [x] Refresh manual lewat **pull-to-refresh** (`PullToRefreshBox` Material 3) atau **tap logo / tab aktif** di TopAppBar (+ auto-scroll ke atas)
+- [x] Fix **original audio track** (`AudioTrackType.ORIGINAL` prioritas utama dibanding auto-dubbed) + **Audio Track Picker** di player (muncul jika >1 bahasa)
+- [x] Fix **deskripsi, komentar, & bio channel** dari tag HTML mentah (`HtmlCompat.fromHtml`)
 - [ ] *Background playback* dengan `MediaSessionService` + notifikasi kontrol media
 - [ ] *Picture-in-Picture (PiP)* otomatis saat keluar layar player
 - [ ] Gesture player (double-tap seek ±10s, swipe volume/brightness)

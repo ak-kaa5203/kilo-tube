@@ -1,5 +1,6 @@
 package com.kilotube.app.data
 
+import androidx.core.text.HtmlCompat
 import androidx.media3.common.MimeTypes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -11,6 +12,9 @@ import org.schabi.newpipe.extractor.comments.CommentsInfo
 import org.schabi.newpipe.extractor.comments.CommentsInfoItem
 import org.schabi.newpipe.extractor.kiosk.KioskInfo
 import org.schabi.newpipe.extractor.search.SearchInfo
+import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
+import org.schabi.newpipe.extractor.stream.Description
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.schabi.newpipe.extractor.stream.StreamType
@@ -62,14 +66,42 @@ object YouTubeRepository {
             val isLive = info.streamType == StreamType.LIVE_STREAM ||
                 info.streamType == StreamType.AUDIO_LIVE_STREAM
 
-            val bestAudio = info.audioStreams
+            val validAudio = info.audioStreams
                 .filter { it.isUrl && !it.content.isNullOrBlank() }
                 .sortedWith(
-                    compareByDescending<org.schabi.newpipe.extractor.stream.AudioStream> {
-                        it.format?.suffix.equals("m4a", ignoreCase = true)
-                    }.thenByDescending { it.averageBitrate }
+                    compareByDescending<AudioStream> { audioTrackPriority(it) }
+                        .thenByDescending { it.format?.suffix.equals("m4a", ignoreCase = true) }
+                        .thenByDescending { it.averageBitrate }
                 )
-                .firstOrNull()
+
+            // Always pick ORIGINAL (base video) audio track first, never auto-dubbed!
+            val bestAudio = validAudio.firstOrNull()
+
+            val audioTracks = validAudio
+                .groupBy { it.audioTrackId ?: it.audioLocale?.toLanguageTag() ?: "default" }
+                .values
+                .mapNotNull { group ->
+                    val pick = group.firstOrNull() ?: return@mapNotNull null
+                    val rawLabel = pick.audioTrackName?.takeIf { it.isNotBlank() }
+                        ?: pick.audioLocale?.getDisplayLanguage(Locale.forLanguageTag("id"))
+                            ?.takeIf { it.isNotBlank() }
+                        ?: "Audio Asli"
+                    val isOrig = pick.audioTrackType == AudioTrackType.ORIGINAL ||
+                        (pick.audioTrackType == null && validAudio.none { it.audioTrackType == AudioTrackType.ORIGINAL })
+                    val finalLabel = when {
+                        pick.audioTrackType == AudioTrackType.ORIGINAL && !rawLabel.contains("asli", ignoreCase = true) && !rawLabel.contains("original", ignoreCase = true) ->
+                            "$rawLabel (Asli)"
+                        pick.audioTrackType == AudioTrackType.DUBBED -> "$rawLabel (Dubbing)"
+                        else -> rawLabel
+                    }
+                    AudioTrackOption(
+                        id = pick.audioTrackId ?: rawLabel,
+                        label = finalLabel,
+                        url = pick.content,
+                        isOriginal = isOrig
+                    )
+                }
+                .sortedByDescending { it.isOriginal }
 
             val options = mutableListOf<VideoStreamOption>()
 
@@ -165,12 +197,13 @@ object YouTubeRepository {
                 viewCount = info.viewCount,
                 likeCount = info.likeCount,
                 uploadDate = info.textualUploadDate,
-                description = info.description?.content.orEmpty(),
+                description = formatDescriptionText(info.description),
                 durationSeconds = info.duration,
                 isLive = isLive,
                 hlsUrl = info.hlsUrl?.takeIf { it.isNotBlank() },
                 dashMpdUrl = info.dashMpdUrl?.takeIf { it.isNotBlank() },
                 streamOptions = options.sortedByDescending { it.height },
+                audioTracks = audioTracks,
                 subtitles = subtitles,
                 relatedVideos = related
             )
@@ -190,7 +223,7 @@ object YouTubeRepository {
                             authorName = c.uploaderName ?: "User",
                             authorUrl = c.uploaderUrl?.takeIf { it.isNotBlank() },
                             authorAvatarUrl = bestImageUrl(c.uploaderAvatars),
-                            text = c.commentText?.content.orEmpty(),
+                            text = formatDescriptionText(c.commentText),
                             uploadDate = c.textualUploadDate,
                             likeText = c.textualLikeCount?.takeIf { it.isNotBlank() }
                                 ?: if (c.likeCount > 0) formatCount(c.likeCount.toLong()) else "",
@@ -228,7 +261,7 @@ object YouTubeRepository {
                     avatarUrl = bestImageUrl(info.avatars),
                     bannerUrl = bestImageUrl(info.banners),
                     subscriberCount = info.subscriberCount,
-                    description = info.description.orEmpty(),
+                    description = formatPlainText(info.description),
                     isVerified = info.isVerified,
                     videos = videos
                 )
@@ -251,6 +284,33 @@ object YouTubeRepository {
     private fun bestImageUrl(images: List<Image>?): String? {
         if (images.isNullOrEmpty()) return null
         return images.maxByOrNull { it.width }?.url ?: images.firstOrNull()?.url
+    }
+
+    private fun audioTrackPriority(stream: AudioStream): Int = when (stream.audioTrackType) {
+        AudioTrackType.ORIGINAL -> 3
+        null -> 2
+        AudioTrackType.DUBBED -> 1
+        else -> 0
+    }
+
+    private fun formatDescriptionText(description: Description?): String {
+        if (description == null) return ""
+        val raw = description.content.orEmpty()
+        if (raw.isBlank()) return ""
+        return formatPlainText(raw)
+    }
+
+    private fun formatPlainText(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val stripped = if (raw.contains("<") || raw.contains("&")) {
+            HtmlCompat.fromHtml(raw, HtmlCompat.FROM_HTML_MODE_LEGACY).toString()
+        } else {
+            raw
+        }
+        return stripped
+            .replace('\u00A0', ' ')
+            .replace(Regex("\n{3,}"), "\n\n")
+            .trim()
     }
 }
 

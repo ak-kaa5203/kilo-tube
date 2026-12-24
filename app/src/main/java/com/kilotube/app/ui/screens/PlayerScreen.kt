@@ -52,6 +52,7 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
@@ -110,6 +111,7 @@ import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.kilotube.app.MainActivity
+import com.kilotube.app.data.AudioTrackOption
 import com.kilotube.app.data.CommentItem
 import com.kilotube.app.data.MusicPlayerController
 import com.kilotube.app.data.OkHttpDownloader
@@ -148,6 +150,7 @@ fun PlayerScreen(
     var currentUrl by remember(initialVideoUrl) { mutableStateOf(initialVideoUrl) }
     var detail by remember { mutableStateOf<VideoDetail?>(null) }
     var selectedStream by remember { mutableStateOf<VideoStreamOption?>(null) }
+    var selectedAudioTrack by remember { mutableStateOf<AudioTrackOption?>(null) }
     var selectedSubtitle by remember { mutableStateOf<SubtitleOption?>(null) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var backgroundAudioEnabled by remember { mutableStateOf(false) }
@@ -161,6 +164,7 @@ fun PlayerScreen(
 
     // Sheets & panels
     var showQualitySheet by remember { mutableStateOf(false) }
+    var showAudioSheet by remember { mutableStateOf(false) }
     var showSubtitleSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showCommentsSheet by remember { mutableStateOf(false) }
@@ -207,21 +211,23 @@ fun PlayerScreen(
         videoDetail: VideoDetail,
         option: VideoStreamOption?,
         subtitle: SubtitleOption?,
-        preservePosition: Boolean
+        preservePosition: Boolean,
+        audioOverride: AudioTrackOption? = selectedAudioTrack
     ) {
         val resumePos = if (preservePosition) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
         playerError = null
 
+        val effectiveAudioUrl = audioOverride?.url ?: option?.audioUrl
         val baseSource: MediaSource? = when {
             videoDetail.isLive && !videoDetail.hlsUrl.isNullOrBlank() -> {
                 HlsMediaSource.Factory(dataSourceFactory)
                     .createMediaSource(MediaItem.fromUri(videoDetail.hlsUrl))
             }
-            option != null && !option.isMuxed && !option.audioUrl.isNullOrBlank() -> {
+            option != null && !option.isMuxed && !effectiveAudioUrl.isNullOrBlank() -> {
                 val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
                     .createMediaSource(MediaItem.fromUri(option.videoUrl))
                 val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(option.audioUrl))
+                    .createMediaSource(MediaItem.fromUri(effectiveAudioUrl))
                 MergingMediaSource(true, videoSource, audioSource)
             }
             option != null -> {
@@ -420,8 +426,11 @@ fun PlayerScreen(
                     ?: fetched.streamOptions.firstOrNull { it.height <= 1080 }
                     ?: fetched.streamOptions.firstOrNull()
                 selectedStream = preferred
+                val defaultAudio = fetched.audioTracks.firstOrNull { it.isOriginal }
+                    ?: fetched.audioTracks.firstOrNull()
+                selectedAudioTrack = defaultAudio
                 isLoading = false
-                playOption(fetched, preferred, null, preservePosition = false)
+                playOption(fetched, preferred, null, preservePosition = false, audioOverride = defaultAudio)
 
                 val vid = fetched.videoId
                 if (!vid.isNullOrBlank()) {
@@ -965,6 +974,18 @@ fun PlayerScreen(
                                                 label = { Text("Komentar") }
                                             )
                                         }
+                                        if (info.audioTracks.size > 1) {
+                                            item {
+                                                FilterChip(
+                                                    selected = false,
+                                                    onClick = { showAudioSheet = true },
+                                                    leadingIcon = {
+                                                        Icon(Icons.Rounded.RecordVoiceOver, null, modifier = Modifier.size(16.dp))
+                                                    },
+                                                    label = { Text(selectedAudioTrack?.label ?: "Audio") }
+                                                )
+                                            }
+                                        }
                                         item {
                                             FilterChip(
                                                 selected = backgroundAudioEnabled,
@@ -1078,6 +1099,50 @@ fun PlayerScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        if (isSelected) {
+                            Icon(Icons.Rounded.Check, "Aktif", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Audio Track Sheet (Original vs Dubbing)
+    if (showAudioSheet && detail != null) {
+        ModalBottomSheet(onDismissRequest = { showAudioSheet = false }) {
+            Column(modifier = Modifier.padding(bottom = 24.dp)) {
+                Text(
+                    text = "Pilih Track Audio",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+                detail!!.audioTracks.forEach { track ->
+                    val isSelected = track.id == selectedAudioTrack?.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selectedAudioTrack = track
+                                showAudioSheet = false
+                                playOption(
+                                    detail!!,
+                                    selectedStream,
+                                    selectedSubtitle,
+                                    preservePosition = true,
+                                    audioOverride = track
+                                )
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = track.label,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                        )
                         if (isSelected) {
                             Icon(Icons.Rounded.Check, "Aktif", tint = MaterialTheme.colorScheme.primary)
                         }

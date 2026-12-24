@@ -11,6 +11,7 @@ import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.AudioStream
+import org.schabi.newpipe.extractor.stream.AudioTrackType
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.xmlpull.v1.XmlPullParser
@@ -106,6 +107,13 @@ object YouTubeMusicRepository {
                     .filter { it.isUrl && !it.content.isNullOrBlank() }
                     .sortedWith(
                         compareByDescending<AudioStream> {
+                            when (it.audioTrackType) {
+                                AudioTrackType.ORIGINAL -> 3
+                                null -> 2
+                                AudioTrackType.DUBBED -> 1
+                                else -> 0
+                            }
+                        }.thenByDescending {
                             it.format?.suffix.equals("m4a", ignoreCase = true)
                         }.thenByDescending { it.averageBitrate }
                     )

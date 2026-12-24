@@ -13,6 +13,13 @@ data class VideoCardItem(
     val isLive: Boolean = false
 )
 
+data class AudioTrackOption(
+    val id: String,
+    val label: String,
+    val url: String,
+    val isOriginal: Boolean
+)
+
 data class VideoStreamOption(
     val label: String,
     val height: Int,
@@ -78,6 +85,7 @@ data class VideoDetail(
     val hlsUrl: String?,
     val dashMpdUrl: String?,
     val streamOptions: List<VideoStreamOption>,
+    val audioTracks: List<AudioTrackOption>,
     val subtitles: List<SubtitleOption>,
     val relatedVideos: List<VideoCardItem>
 )
