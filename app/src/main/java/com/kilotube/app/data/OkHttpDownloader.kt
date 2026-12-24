@@ -145,6 +145,7 @@ class OkHttpDownloader private constructor(
                 .readTimeout(30, TimeUnit.SECONDS)
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .writeTimeout(20, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
                 .build()
         }
 
@@ -153,6 +154,7 @@ class OkHttpDownloader private constructor(
                 .addInterceptor(youtubePlaybackInterceptor)
                 .followRedirects(true)
                 .followSslRedirects(true)
+                .retryOnConnectionFailure(true)
                 .build()
         }
 

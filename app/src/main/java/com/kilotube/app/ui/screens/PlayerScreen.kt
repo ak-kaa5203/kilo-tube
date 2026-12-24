@@ -3,10 +3,12 @@ package com.kilotube.app.ui.screens
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -41,6 +43,8 @@ import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ClosedCaption
 import androidx.compose.material.icons.rounded.ClosedCaptionOff
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Favorite
@@ -58,7 +62,6 @@ import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -78,7 +81,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -123,6 +128,7 @@ fun PlayerScreen(
     }
 
     var isFullscreen by remember { mutableStateOf(false) }
+    var controllerVisible by remember { mutableStateOf(true) }
     var expandDescription by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showAudioSheet by remember { mutableStateOf(false) }
@@ -140,13 +146,22 @@ fun PlayerScreen(
     }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
-    // Reset transient UI state whenever a different video is opened
+    // Keep screen awake ONLY while actively watching/buffering!
+    val shouldKeepAwake = state.isExpanded && (state.isPlaying || state.isBuffering || state.isLoading)
+    LaunchedEffect(shouldKeepAwake) {
+        if (shouldKeepAwake) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
     LaunchedEffect(state.activeUrl) {
         expandDescription = false
         showLiveChat = false
+        controllerVisible = true
     }
 
-    // Enable auto-PiP when user is actively watching a video
     LaunchedEffect(state.backgroundAudioEnabled, state.detail, state.isExpanded) {
         activity.pipEnabledForPlayer = state.isExpanded && !state.backgroundAudioEnabled && state.detail != null
     }
@@ -169,6 +184,7 @@ fun PlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             activity.pipEnabledForPlayer = false
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             val lp = activity.window.attributes
@@ -192,7 +208,6 @@ fun PlayerScreen(
         }
     }
 
-    // Back always minimizes instead of destroying playback!
     BackHandler {
         when {
             isFullscreen -> isFullscreen = false
@@ -209,7 +224,7 @@ fun PlayerScreen(
                 if (isFullscreen || isInPip) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()
             )
     ) {
-        // 16:9 / Fullscreen Player Stage
+        // 16:9 / Fullscreen Video Stage
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -261,7 +276,14 @@ fun PlayerScreen(
                     PlayerView(ctx).apply {
                         player = exoPlayer
                         useController = !isInPip
+                        keepScreenOn = shouldKeepAwake
+                        controllerShowTimeoutMs = 3000
                         setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                        setControllerVisibilityListener(
+                            PlayerView.ControllerVisibilityListener { visibility ->
+                                controllerVisible = visibility == View.VISIBLE
+                            }
+                        )
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -271,12 +293,13 @@ fun PlayerScreen(
                 },
                 update = { pv ->
                     pv.useController = !isInPip
+                    pv.keepScreenOn = shouldKeepAwake
                     if (isInPip) pv.hideController()
                 },
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Custom animated wave + pulse loader when opening or buffering a video!
+            // Custom animated halo + equalizer wave loader
             androidx.compose.animation.AnimatedVisibility(
                 visible = state.isLoading || (state.isBuffering && state.playerError == null),
                 enter = fadeIn(),
@@ -287,34 +310,47 @@ fun PlayerScreen(
                 )
             }
 
-            if (!isInPip) {
-                // Top overlay controls
-                Row(
+            // Auto-hiding clean top scrim + compact controls synced with PlayerView!
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !isInPip && (controllerVisible || state.isLoading || state.playerError != null),
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color(0xAA000000), Color.Transparent)
+                            )
+                        )
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
-                    Surface(color = Color(0x88000000), shape = CircleShape) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         IconButton(
                             onClick = { if (isFullscreen) isFullscreen = false else onMinimize() },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier.size(38.dp)
                         ) {
                             Icon(
                                 imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.KeyboardArrowDown,
                                 contentDescription = if (isFullscreen) "Keluar layar penuh" else "Perkecil video",
-                                tint = Color.White
+                                tint = Color.White,
+                                modifier = Modifier.size(26.dp)
                             )
                         }
-                    }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val currentDetail = state.detail
-                        if (currentDetail != null && !currentDetail.isLive) {
-                            if (currentDetail.subtitles.isNotEmpty()) {
-                                Surface(color = Color(0x88000000), shape = CircleShape) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val currentDetail = state.detail
+                            if (currentDetail != null && !currentDetail.isLive) {
+                                if (currentDetail.subtitles.isNotEmpty()) {
                                     IconButton(
                                         onClick = { showSubtitleSheet = true },
                                         modifier = Modifier.size(36.dp)
@@ -326,55 +362,45 @@ fun PlayerScreen(
                                                 Icons.Rounded.ClosedCaptionOff
                                             },
                                             contentDescription = "Subtitle",
-                                            tint = if (state.selectedSubtitle != null) MaterialTheme.colorScheme.primary else Color.White,
-                                            modifier = Modifier.size(19.dp)
+                                            tint = if (state.selectedSubtitle != null) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    color = Color(0x55000000),
+                                    shape = RoundedCornerShape(50),
+                                    modifier = Modifier.clickable { showSpeedSheet = true }
+                                ) {
+                                    Text(
+                                        text = "${state.playbackSpeed}x",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    )
+                                }
+
+                                if (currentDetail.streamOptions.isNotEmpty()) {
+                                    Surface(
+                                        color = Color(0x55000000),
+                                        shape = RoundedCornerShape(50),
+                                        modifier = Modifier.clickable { showQualitySheet = true }
+                                    ) {
+                                        Text(
+                                            text = state.selectedStream?.label?.substringBefore(" ") ?: "Auto",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                         )
                                     }
                                 }
                             }
 
-                            Surface(
-                                color = Color(0x88000000),
-                                shape = RoundedCornerShape(20.dp),
-                                modifier = Modifier.clickable { showSpeedSheet = true }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Rounded.Speed, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text(
-                                        text = "${state.playbackSpeed}x",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White
-                                    )
-                                }
-                            }
-                        }
-
-                        if (currentDetail != null && currentDetail.streamOptions.isNotEmpty() && !currentDetail.isLive) {
-                            Surface(
-                                color = Color(0x88000000),
-                                shape = RoundedCornerShape(20.dp),
-                                modifier = Modifier.clickable { showQualitySheet = true }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Rounded.HighQuality, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text(
-                                        text = state.selectedStream?.label ?: "Auto",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White
-                                    )
-                                }
-                            }
-                        }
-
-                        Surface(color = Color(0x88000000), shape = CircleShape) {
                             IconButton(
                                 onClick = { activity.enterVideoPip() },
                                 modifier = Modifier.size(36.dp)
@@ -383,12 +409,10 @@ fun PlayerScreen(
                                     imageVector = Icons.Rounded.PictureInPictureAlt,
                                     contentDescription = "PiP",
                                     tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
-                        }
 
-                        Surface(color = Color(0x88000000), shape = CircleShape) {
                             IconButton(
                                 onClick = { isFullscreen = !isFullscreen },
                                 modifier = Modifier.size(36.dp)
@@ -397,13 +421,15 @@ fun PlayerScreen(
                                     imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                                     contentDescription = "Layar penuh",
                                     tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
                     }
                 }
+            }
 
+            if (!isInPip) {
                 // Double-tap seek feedback
                 androidx.compose.animation.AnimatedVisibility(
                     visible = seekFeedback != null,
@@ -469,7 +495,7 @@ fun PlayerScreen(
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 14.dp)
                 ) {
-                    Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(20.dp)) {
+                    Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(50)) {
                         Text(
                             text = state.sponsorToastText.orEmpty(),
                             color = MaterialTheme.colorScheme.onPrimary,
@@ -484,8 +510,8 @@ fun PlayerScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color(0xCC000000))
-                            .padding(16.dp),
+                            .background(Color(0xDD000000))
+                            .padding(18.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -495,7 +521,7 @@ fun PlayerScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 textAlign = TextAlign.Center
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
                             Button(onClick = { VideoPlayerController.reloadCurrent() }) {
                                 Text("Muat ulang")
                             }
@@ -505,6 +531,7 @@ fun PlayerScreen(
             }
         }
 
+        // Sleek Modern Metadata & Related Content
         if (!isFullscreen && !isInPip) {
             if (showLiveChat && state.detail?.videoId != null) {
                 LiveChatPanel(
@@ -551,14 +578,15 @@ fun PlayerScreen(
                     state.detail != null -> {
                         val info = state.detail!!
                         LazyColumn(
-                            contentPadding = PaddingValues(bottom = 24.dp),
+                            contentPadding = PaddingValues(bottom = 28.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
                             item {
-                                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+                                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
+                                    // Crisp Title
                                     Text(
                                         text = info.title,
-                                        style = MaterialTheme.typography.titleMedium,
+                                        style = MaterialTheme.typography.titleLarge,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onBackground
                                     )
@@ -566,10 +594,8 @@ fun PlayerScreen(
                                     val stats = buildList {
                                         if (info.viewCount >= 0) add("${formatCount(info.viewCount)} views")
                                         if (!info.uploadDate.isNullOrBlank()) add(info.uploadDate)
-                                        state.selectedStream?.let { add(it.label) }
-                                        if (state.sponsorSegments.isNotEmpty()) {
-                                            add("SponsorBlock (${state.sponsorSegments.size})")
-                                        }
+                                        state.selectedStream?.let { add(it.label.substringBefore(" ")) }
+                                        if (state.sponsorSegments.isNotEmpty()) add("SponsorBlock")
                                     }.joinToString(" • ")
                                     Text(
                                         text = stats,
@@ -577,90 +603,95 @@ fun PlayerScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
 
-                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Spacer(modifier = Modifier.height(14.dp))
 
-                                    // Channel row
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable(enabled = !info.uploaderUrl.isNullOrBlank()) {
-                                                info.uploaderUrl?.let { url ->
-                                                    onMinimize()
-                                                    onOpenChannel(url)
-                                                }
-                                            }
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    // Elevated Creator Card + Like/Dislike Pill
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                        shape = RoundedCornerShape(16.dp),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (!info.uploaderAvatarUrl.isNullOrBlank()) {
-                                                    AsyncImage(
-                                                        model = info.uploaderAvatarUrl,
-                                                        contentDescription = info.uploaderName,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize()
-                                                    )
-                                                } else {
-                                                    Text(
-                                                        text = info.uploaderName.take(1).uppercase(),
-                                                        fontWeight = FontWeight.Bold
-                                                    )
-                                                }
-                                            }
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            Column {
-                                                Text(
-                                                    text = info.uploaderName,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                if (info.subscriberCount >= 0) {
-                                                    Text(
-                                                        text = "${formatCount(info.subscriberCount)} subscribers",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        if (info.likeCount >= 0 || state.dislikeCount != null) {
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                                shape = RoundedCornerShape(20.dp)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    if (info.likeCount >= 0) {
-                                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                                            Icon(Icons.Rounded.ThumbUp, "Like", modifier = Modifier.size(15.dp))
-                                                            Spacer(modifier = Modifier.width(4.dp))
-                                                            Text(formatCount(info.likeCount), style = MaterialTheme.typography.labelMedium)
-                                                        }
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(enabled = !info.uploaderUrl.isNullOrBlank()) {
+                                                    info.uploaderUrl?.let { url ->
+                                                        onMinimize()
+                                                        onOpenChannel(url)
                                                     }
-                                                    val dis = state.dislikeCount
-                                                    if (dis != null) {
-                                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                                            Icon(Icons.Rounded.ThumbDown, "Dislike", modifier = Modifier.size(15.dp))
-                                                            Spacer(modifier = Modifier.width(4.dp))
-                                                            Text(formatCount(dis), style = MaterialTheme.typography.labelMedium)
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(42.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (!info.uploaderAvatarUrl.isNullOrBlank()) {
+                                                        AsyncImage(
+                                                            model = info.uploaderAvatarUrl,
+                                                            contentDescription = info.uploaderName,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = info.uploaderName.take(1).uppercase(),
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.width(10.dp))
+                                                Column {
+                                                    Text(
+                                                        text = info.uploaderName,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (info.subscriberCount >= 0) {
+                                                        Text(
+                                                            text = "${formatCount(info.subscriberCount)} subscriber",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            if (info.likeCount >= 0 || state.dislikeCount != null) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.background,
+                                                    shape = RoundedCornerShape(50)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        if (info.likeCount >= 0) {
+                                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                                Icon(Icons.Rounded.ThumbUp, "Like", modifier = Modifier.size(14.dp))
+                                                                Spacer(modifier = Modifier.width(4.dp))
+                                                                Text(formatCount(info.likeCount), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                                            }
+                                                        }
+                                                        val dis = state.dislikeCount
+                                                        if (dis != null) {
+                                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                                Icon(Icons.Rounded.ThumbDown, "Dislike", modifier = Modifier.size(14.dp))
+                                                                Spacer(modifier = Modifier.width(4.dp))
+                                                                Text(formatCount(dis), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -668,104 +699,128 @@ fun PlayerScreen(
                                         }
                                     }
 
-                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Spacer(modifier = Modifier.height(12.dp))
 
+                                    // Uniform Action Pills
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         if (info.isLive && !info.videoId.isNullOrBlank()) {
                                             item {
-                                                FilterChip(
+                                                ActionPill(
+                                                    icon = Icons.AutoMirrored.Rounded.Chat,
+                                                    label = "Live Chat",
                                                     selected = showLiveChat,
-                                                    onClick = { showLiveChat = true },
-                                                    leadingIcon = {
-                                                        Icon(Icons.AutoMirrored.Rounded.Chat, null, modifier = Modifier.size(16.dp))
-                                                    },
-                                                    label = { Text("Live Chat") }
+                                                    onClick = { showLiveChat = true }
                                                 )
                                             }
                                         }
                                         item {
-                                            FilterChip(
+                                            ActionPill(
+                                                icon = Icons.AutoMirrored.Rounded.Comment,
+                                                label = "Komentar",
                                                 selected = false,
                                                 onClick = {
                                                     showCommentsSheet = true
                                                     VideoPlayerController.loadCommentsIfNeeded()
-                                                },
-                                                leadingIcon = {
-                                                    Icon(Icons.AutoMirrored.Rounded.Comment, null, modifier = Modifier.size(16.dp))
-                                                },
-                                                label = { Text("Komentar") }
+                                                }
                                             )
                                         }
                                         if (info.audioTracks.size > 1) {
                                             item {
-                                                FilterChip(
+                                                ActionPill(
+                                                    icon = Icons.Rounded.RecordVoiceOver,
+                                                    label = state.selectedAudioTrack?.label ?: "Audio",
                                                     selected = false,
-                                                    onClick = { showAudioSheet = true },
-                                                    leadingIcon = {
-                                                        Icon(Icons.Rounded.RecordVoiceOver, null, modifier = Modifier.size(16.dp))
-                                                    },
-                                                    label = { Text(state.selectedAudioTrack?.label ?: "Audio") }
+                                                    onClick = { showAudioSheet = true }
+                                                )
+                                            }
+                                        }
+                                        if (!info.isLive && info.streamOptions.isNotEmpty()) {
+                                            item {
+                                                ActionPill(
+                                                    icon = Icons.Rounded.HighQuality,
+                                                    label = state.selectedStream?.label?.substringBefore(" ") ?: "Kualitas",
+                                                    selected = false,
+                                                    onClick = { showQualitySheet = true }
                                                 )
                                             }
                                         }
                                         item {
-                                            FilterChip(
-                                                selected = state.backgroundAudioEnabled,
-                                                onClick = { VideoPlayerController.toggleBackgroundAudio() },
-                                                leadingIcon = {
-                                                    Icon(Icons.Rounded.Headphones, null, modifier = Modifier.size(16.dp))
-                                                },
-                                                label = { Text("BG Audio") }
+                                            ActionPill(
+                                                icon = Icons.Rounded.Speed,
+                                                label = "${state.playbackSpeed}x",
+                                                selected = state.playbackSpeed != 1.0f,
+                                                onClick = { showSpeedSheet = true }
                                             )
                                         }
                                         item {
-                                            FilterChip(
+                                            ActionPill(
+                                                icon = Icons.Rounded.Headphones,
+                                                label = "BG Audio",
+                                                selected = state.backgroundAudioEnabled,
+                                                onClick = { VideoPlayerController.toggleBackgroundAudio() }
+                                            )
+                                        }
+                                        item {
+                                            ActionPill(
+                                                icon = Icons.Rounded.PictureInPictureAlt,
+                                                label = "PiP",
                                                 selected = false,
-                                                onClick = { activity.enterVideoPip() },
-                                                leadingIcon = {
-                                                    Icon(Icons.Rounded.PictureInPictureAlt, null, modifier = Modifier.size(16.dp))
-                                                },
-                                                label = { Text("PiP") }
+                                                onClick = { activity.enterVideoPip() }
                                             )
                                         }
                                     }
 
+                                    // Smooth Expandable Description Card
                                     if (info.description.isNotBlank()) {
-                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Spacer(modifier = Modifier.height(12.dp))
                                         Surface(
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                            shape = RoundedCornerShape(14.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                            shape = RoundedCornerShape(16.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .animateContentSize()
                                                 .clickable { expandDescription = !expandDescription }
                                         ) {
-                                            Column(modifier = Modifier.padding(12.dp)) {
+                                            Column(modifier = Modifier.padding(14.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "Deskripsi",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    if (info.description.length > 160) {
+                                                        Icon(
+                                                            imageVector = if (expandDescription) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(18.dp),
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(6.dp))
                                                 Text(
                                                     text = if (expandDescription) info.description else info.description.take(220),
                                                     style = MaterialTheme.typography.bodySmall,
                                                     maxLines = if (expandDescription) Int.MAX_VALUE else 3,
                                                     overflow = TextOverflow.Ellipsis,
-                                                    color = MaterialTheme.colorScheme.onSurface
+                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
                                                 )
-                                                if (info.description.length > 220) {
-                                                    Spacer(modifier = Modifier.height(4.dp))
-                                                    Text(
-                                                        text = if (expandDescription) "Tutup" else "Selengkapnya",
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
                                             }
                                         }
                                     }
                                 }
+
                                 HorizontalDivider(
-                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant
                                 )
                                 Text(
-                                    text = "Video terkait",
+                                    text = "Berikutnya",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
@@ -815,7 +870,7 @@ fun PlayerScreen(
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
                             )
                             Text(
-                                text = if (option.isMuxed) "Video + Audio jadi satu" else "Adaptive HD (video + audio digabung)",
+                                text = if (option.isMuxed) "Video + Audio jadi satu" else "Adaptive HD (chunked anti-buffer)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1017,6 +1072,43 @@ fun PlayerScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ActionPill(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val bg = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+    val fg = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+
+    Surface(
+        color = bg,
+        shape = RoundedCornerShape(50),
+        modifier = Modifier.clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = fg,
+                maxLines = 1
+            )
         }
     }
 }

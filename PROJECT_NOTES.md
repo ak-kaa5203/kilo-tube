@@ -74,6 +74,13 @@ Dibangun dari nol menggunakan pendekatan **Agile** (iterasi pendek, fitur utama 
 - [x] `VideoStageLoader` (pulsing halo + equalizer wave bars) & `VideoDetailSkeleton` (shimmer skeleton judul, channel, chips, deskripsi, & related videos)
 - [x] `VideoPlayerController` singleton + `PlayerScreen` sebagai overlay persistent di atas `NavHost` (Home/Musik/Search tidak pernah hancur/refresh saat buka video)
 - [x] `VideoMiniPlayer`: tekan Back/panah bawah mengecilkan video ke mini-player bawah (thumbnail, progress bar, Play/Pause, Close `X`); tap untuk kembali ke frame yang sama secara instan!
+
+### Sprint 8 — Playback Stability, Keep-Screen-On & Player UI/UX Polish
+- [x] `YoutubeChunkedDataSource` (9.5 MB chunk loop, transparan `clen`) + `retryOnConnectionFailure` → anti-throttle, anti-buffer, anti-403 mid-stream
+- [x] `DefaultLoadControl` lega (`25s–90s` video, `20s–60s` musik) + `C.WAKE_MODE_NETWORK` + `MergingMediaSource(false, ...)` → bebas audio pecah/crackle
+- [x] Auto-re-extract 1x dengan URL segar saat `Source error` sambil mempertahankan `positionMs`
+- [x] `keepScreenOn` + `FLAG_KEEP_SCREEN_ON` selama video diputar/buffer
+- [x] Redesign UI/UX Player: top overlay auto-hide sinkron `PlayerView` + scrim gelap, **Creator Card**, **`ActionPill`** seragam, kartu **Deskripsi** `animateContentSize()`
 - [ ] *Background playback* dengan `MediaSessionService` + notifikasi kontrol media
 - [ ] *Picture-in-Picture (PiP)* otomatis saat keluar layar player
 - [ ] Gesture player (double-tap seek ±10s, swipe volume/brightness)

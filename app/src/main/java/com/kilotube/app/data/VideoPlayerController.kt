@@ -11,6 +11,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MediaSource
@@ -55,8 +56,11 @@ data class VideoPlayerState(
 )
 
 /**
- * Persistent process-scoped video controller so returning to Home / Music / Search
- * minimizes the video into a floating mini-player instead of killing playback!
+ * Persistent process-scoped video controller with:
+ * - 9.5 MB chunked DataSource (defeats YouTube throttling & mid-stream 403/Source error)
+ * - Generous LoadControl + WAKE_MODE_NETWORK (stops constant buffering & audio crackle)
+ * - Auto-retry with fresh stream extraction preserving exact playback position
+ * - Non-destructive minimize into VideoMiniPlayer
  */
 @OptIn(UnstableApi::class)
 object VideoPlayerController {
@@ -66,12 +70,15 @@ object VideoPlayerController {
     private var loadJob: Job? = null
     private var tickerJob: Job? = null
     private var toastJob: Job? = null
+    private var hasAutoRetriedForCurrent: Boolean = false
 
     private val _state = MutableStateFlow(VideoPlayerState())
     val state: StateFlow<VideoPlayerState> = _state.asStateFlow()
 
     private val dataSourceFactory by lazy {
-        OkHttpDataSource.Factory(OkHttpDownloader.playbackClient)
+        YoutubeChunkedDataSource.Factory(
+            OkHttpDataSource.Factory(OkHttpDownloader.playbackClient)
+        )
     }
 
     fun init(context: Context) {
@@ -82,7 +89,20 @@ object VideoPlayerController {
         appContext = context.applicationContext
         exoPlayer?.let { return it }
 
+        // Generous buffer prevents audio underruns/crackling and smooths out mobile network dips
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 25_000,
+                /* maxBufferMs = */ 90_000,
+                /* bufferForPlaybackMs = */ 1_500,
+                /* bufferForPlaybackAfterRebufferMs = */ 3_500
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
         val player = ExoPlayer.Builder(context.applicationContext)
+            .setLoadControl(loadControl)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -100,6 +120,9 @@ object VideoPlayerController {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    hasAutoRetriedForCurrent = false
+                }
                 _state.update {
                     it.copy(
                         isBuffering = playbackState == Player.STATE_BUFFERING,
@@ -111,12 +134,16 @@ object VideoPlayerController {
             override fun onPlayerError(error: PlaybackException) {
                 val cur = _state.value
                 val d = cur.detail
+                val resumeAt = player.currentPosition.coerceAtLeast(cur.positionMs)
+
                 if (d != null) {
+                    // 1. Retry without subtitle if subtitle track caused failure
                     if (cur.selectedSubtitle != null) {
                         _state.update { it.copy(selectedSubtitle = null) }
                         playOptionInternal(d, cur.selectedStream, null, cur.selectedAudioTrack, preservePosition = true)
                         return
                     }
+                    // 2. Fallback from adaptive video+audio merge to muxed stream
                     if (cur.selectedStream != null && !cur.selectedStream.isMuxed) {
                         val muxedFallback = d.streamOptions.firstOrNull { it.isMuxed }
                         if (muxedFallback != null) {
@@ -125,18 +152,32 @@ object VideoPlayerController {
                             return
                         }
                     }
+                    // 3. Fallback to HLS manifest if provided
                     if (!d.hlsUrl.isNullOrBlank() && cur.selectedStream != null) {
                         _state.update { it.copy(selectedStream = null) }
                         val hlsSource = HlsMediaSource.Factory(dataSourceFactory)
                             .createMediaSource(MediaItem.fromUri(d.hlsUrl))
                         player.setMediaSource(hlsSource)
                         player.prepare()
+                        if (resumeAt > 0L) player.seekTo(resumeAt)
                         player.playWhenReady = true
                         return
                     }
                 }
+
+                // 4. Auto-re-extract once with fresh signed URLs (handles expired / throttled 403 URLs)
+                val url = cur.activeUrl
+                if (!hasAutoRetriedForCurrent && !url.isNullOrBlank()) {
+                    hasAutoRetriedForCurrent = true
+                    refreshStreamUrlPreservingPosition(url, resumeAt)
+                    return
+                }
+
                 _state.update {
-                    it.copy(playerError = error.localizedMessage ?: "Gagal memutar stream")
+                    it.copy(
+                        isBuffering = false,
+                        playerError = error.localizedMessage ?: "Gagal memutar stream"
+                    )
                 }
             }
         })
@@ -145,17 +186,56 @@ object VideoPlayerController {
         return player
     }
 
+    private fun refreshStreamUrlPreservingPosition(url: String, resumeAtMs: Long) {
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            _state.update { it.copy(isBuffering = true, playerError = null) }
+            YouTubeRepository.getVideoDetail(url)
+                .onSuccess { fetched ->
+                    if (_state.value.activeUrl != url) return@onSuccess
+                    val preferred = fetched.streamOptions
+                        .firstOrNull { !it.isMuxed && it.height in 480..1080 }
+                        ?: fetched.streamOptions.firstOrNull()
+                    val defaultAudio = fetched.audioTracks.firstOrNull { it.isOriginal }
+                        ?: fetched.audioTracks.firstOrNull()
+                    _state.update {
+                        it.copy(
+                            detail = fetched,
+                            selectedStream = preferred,
+                            selectedAudioTrack = defaultAudio
+                        )
+                    }
+                    playOptionInternal(
+                        videoDetail = fetched,
+                        option = preferred,
+                        subtitle = null,
+                        audioOverride = defaultAudio,
+                        preservePosition = false,
+                        explicitStartPosMs = resumeAtMs
+                    )
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            isBuffering = false,
+                            playerError = err.localizedMessage ?: "Gagal memuat ulang stream"
+                        )
+                    }
+                }
+        }
+    }
+
     fun openVideo(url: String, preview: VideoCardItem? = null) {
         val ctx = appContext ?: return
         MusicPlayerController.pause()
 
-        // If user re-taps the currently loaded video, just expand immediately without reloading!
         val current = _state.value
         if (current.activeUrl == url && current.detail != null && current.errorMessage == null && current.playerError == null) {
             _state.update { it.copy(isExpanded = true) }
             return
         }
 
+        hasAutoRetriedForCurrent = false
         val player = getOrCreatePlayer(ctx)
         player.stop()
 
@@ -244,6 +324,7 @@ object VideoPlayerController {
     fun reloadCurrent() {
         val url = _state.value.activeUrl ?: return
         val preview = _state.value.previewCard
+        hasAutoRetriedForCurrent = false
         _state.update { it.copy(detail = null, errorMessage = null, playerError = null) }
         openVideo(url, preview)
     }
@@ -338,10 +419,15 @@ object VideoPlayerController {
         option: VideoStreamOption?,
         subtitle: SubtitleOption?,
         audioOverride: AudioTrackOption?,
-        preservePosition: Boolean
+        preservePosition: Boolean,
+        explicitStartPosMs: Long = 0L
     ) {
         val player = appContext?.let { getOrCreatePlayer(it) } ?: return
-        val resumePos = if (preservePosition) player.currentPosition.coerceAtLeast(0L) else 0L
+        val resumePos = when {
+            explicitStartPosMs > 0L -> explicitStartPosMs
+            preservePosition -> player.currentPosition.coerceAtLeast(0L)
+            else -> 0L
+        }
         _state.update { it.copy(playerError = null) }
 
         val effectiveAudioUrl = audioOverride?.url ?: option?.audioUrl
@@ -355,7 +441,8 @@ object VideoPlayerController {
                     .createMediaSource(MediaItem.fromUri(option.videoUrl))
                 val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
                     .createMediaSource(MediaItem.fromUri(effectiveAudioUrl))
-                MergingMediaSource(true, videoSource, audioSource)
+                // Use adjustPeriodTimeOffsets = false to prevent audio timestamp drift / crackle!
+                MergingMediaSource(false, videoSource, audioSource)
             }
             option != null -> {
                 ProgressiveMediaSource.Factory(dataSourceFactory)
@@ -405,7 +492,6 @@ object VideoPlayerController {
                     val dur = if (player.duration > 0L) player.duration else _state.value.durationMs
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
 
-                    // SponsorBlock auto-skip works seamlessly even in mini-player & background!
                     val cur = _state.value
                     if (player.isPlaying && cur.sponsorSegments.isNotEmpty()) {
                         val hit = cur.sponsorSegments.firstOrNull { seg ->

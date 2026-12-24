@@ -18,6 +18,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import java.io.File
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import kotlinx.coroutines.CoroutineScope
@@ -63,7 +64,9 @@ object MusicPlayerController {
     val state: StateFlow<MusicPlayerState> = _state.asStateFlow()
 
     private val dataSourceFactory by lazy {
-        OkHttpDataSource.Factory(OkHttpDownloader.playbackClient)
+        YoutubeChunkedDataSource.Factory(
+            OkHttpDataSource.Factory(OkHttpDownloader.playbackClient)
+        )
     }
 
     fun init(context: Context) {
@@ -74,7 +77,14 @@ object MusicPlayerController {
         appContext = context.applicationContext
         exoPlayer?.let { return it }
 
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(20_000, 60_000, 1_200, 3_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+
         val player = ExoPlayer.Builder(context.applicationContext)
+            .setLoadControl(loadControl)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
