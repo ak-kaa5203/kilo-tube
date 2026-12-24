@@ -36,6 +36,7 @@ Dibangun dari nol menggunakan pendekatan **Agile** (iterasi pendek, fitur utama 
 - [x] Layar **Search** (query YouTube + chip saran cepat)
 - [x] Layar **Player**: Media3 / ExoPlayer memutar video + audio (adaptive merge + fallback muxed), kontrol play/pause/seek, fullscreen toggle, pilih kualitas dasar, detail video & daftar *Up Next / Related*
 - [x] Build `app-debug.apk` (25 MB, `BUILD SUCCESSFUL`) → `adb install` ke POCO F4 (`Success`)
+- [x] Fix HTTP 403 pada video reguler (`/videoplayback`) via `youtubePlaybackInterceptor` (`rn`, `range` query param, VisionOS/Web headers & UA, `TE: trailers`, POST 2-byte sentinel `{0x78, 0x00}`) + fallback muxed/HLS
 
 ### Sprint 2 — Pengalaman Pemakaian Harian
 - [ ] *Background playback* dengan `MediaSessionService` + notifikasi kontrol media

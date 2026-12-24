@@ -111,8 +111,7 @@ fun PlayerScreen(
     var reloadNonce by remember { mutableStateOf(0) }
 
     val dataSourceFactory = remember {
-        OkHttpDataSource.Factory(OkHttpDownloader.sharedClient)
-            .setUserAgent(OkHttpDownloader.USER_AGENT)
+        OkHttpDataSource.Factory(OkHttpDownloader.playbackClient)
     }
 
     val exoPlayer = remember {
@@ -167,17 +166,28 @@ fun PlayerScreen(
         exoPlayer.playWhenReady = true
     }
 
-    // Automatic fallback to muxed stream on playback error
+    // Automatic fallback to muxed stream (then HLS if available) on playback error
     DisposableEffect(exoPlayer, detail, selectedStream) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 val currentDetail = detail
                 val currentOption = selectedStream
-                if (currentDetail != null && currentOption != null && !currentOption.isMuxed) {
-                    val muxedFallback = currentDetail.streamOptions.firstOrNull { it.isMuxed }
-                    if (muxedFallback != null) {
-                        selectedStream = muxedFallback
-                        playOption(currentDetail, muxedFallback, preservePosition = true)
+                if (currentDetail != null) {
+                    if (currentOption != null && !currentOption.isMuxed) {
+                        val muxedFallback = currentDetail.streamOptions.firstOrNull { it.isMuxed }
+                        if (muxedFallback != null) {
+                            selectedStream = muxedFallback
+                            playOption(currentDetail, muxedFallback, preservePosition = true)
+                            return
+                        }
+                    }
+                    if (!currentDetail.hlsUrl.isNullOrBlank() && currentOption != null) {
+                        selectedStream = null
+                        val hlsSource = HlsMediaSource.Factory(dataSourceFactory)
+                            .createMediaSource(MediaItem.fromUri(currentDetail.hlsUrl))
+                        exoPlayer.setMediaSource(hlsSource)
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
                         return
                     }
                 }
