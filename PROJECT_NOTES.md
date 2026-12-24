@@ -38,7 +38,13 @@ Dibangun dari nol menggunakan pendekatan **Agile** (iterasi pendek, fitur utama 
 - [x] Build `app-debug.apk` (25 MB, `BUILD SUCCESSFUL`) → `adb install` ke POCO F4 (`Success`)
 - [x] Fix HTTP 403 pada video reguler (`/videoplayback`) via `youtubePlaybackInterceptor` (`rn`, `range` query param, VisionOS/Web headers & UA, `TE: trailers`, POST 2-byte sentinel `{0x78, 0x00}`) + fallback muxed/HLS
 
-### Sprint 2 — Pengalaman Pemakaian Harian
+### Sprint 2 — Akun (Login, Logout & Home Personal)
+- [x] `SessionManager`: penyimpanan cookie lokal terenkripsi via **Android Keystore AES-256-GCM** + `SAPISIDHASH` header builder + **Logout** bersih
+- [x] `InnerTubeClient`: ambil profil akun (`account_menu`) & feed **Home personal (`FEwhat_to_watch`)** tanpa iklan/Shorts
+- [x] `LoginScreen`: WebView login resmi Google, auto-capture sesi saat tiba di `youtube.com`
+- [x] `HomeScreen`: tombol Login / avatar akun di TopBar, bottom sheet profil (Ganti Akun & Logout), chip **Untuk Kamu** otomatis aktif saat login
+
+### Sprint 3 — Pengalaman Pemakaian Harian
 - [ ] *Background playback* dengan `MediaSessionService` + notifikasi kontrol media
 - [ ] *Picture-in-Picture (PiP)* otomatis saat keluar layar player
 - [ ] Gesture player (double-tap seek ±10s, swipe volume/brightness)

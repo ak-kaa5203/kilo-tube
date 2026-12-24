@@ -2,6 +2,7 @@ package com.kilotube.app
 
 import android.app.Application
 import com.kilotube.app.data.OkHttpDownloader
+import com.kilotube.app.data.SessionManager
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
@@ -9,6 +10,7 @@ import org.schabi.newpipe.extractor.localization.Localization
 class KiloTubeApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        SessionManager.init(this)
         NewPipe.init(
             OkHttpDownloader.instance,
             Localization("id", "ID"),
