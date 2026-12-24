@@ -16,7 +16,7 @@ A clean, lightweight, ad-free Android YouTube client built from scratch using **
 ## Current Status — Sprint 3 (Unified YouTube + YouTube Music)
 - [x] **Home / Trending & Personalized Feed** (`Untuk Kamu` when signed in via `InnerTubeClient`) with category chips (`Trending`, `Musik`, `Gaming`, `Tech`, `Podcast`)
 - [x] **Google WebView Login & Logout** with local **Android Keystore AES-256-GCM** encrypted session storage
-- [x] **Integrated YouTube Music (`KiloMusic` tab)** — `music.youtube.com` song search, mood chips, **audio-only** streaming, persistent **Mini-Player**, **Full Music Player** with blurred artwork, **synced LRCLIB lyrics** (tap-to-seek), queue sheet, shuffle/repeat, and **`MediaSessionService` background playback** (lockscreen/notification controls)
+- [x] **Integrated YouTube Music (`KiloMusic` tab)** — `music.youtube.com` song search, mood chips, **audio-only** streaming, persistent **Mini-Player**, **Full Music Player** with blurred artwork, **Better Lyrics** word-by-word TTML karaoke (with automatic **LRCLIB** fallback & tap-to-seek), queue sheet, shuffle/repeat, and **`MediaSessionService` background playback** (lockscreen/notification controls)
 - [x] **YouTube Search** with quick suggestion chips
 - [x] **Media3 Video Player** with adaptive HD video + audio merging, automatic muxed/HLS fallback, quality picker (`ModalBottomSheet`), fullscreen landscape toggle, channel details, expandable description, and related videos
 

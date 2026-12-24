@@ -49,6 +49,7 @@ Dibangun dari nol menggunakan pendekatan **Agile** (iterasi pendek, fitur utama 
 - [x] `YouTubeMusicRepository`: cari lagu via `MUSIC_SONGS` (`music.youtube.com`), stream audio-only hemat kuota, & **lirik sync LRCLIB**
 - [x] `MusicPlayerController` + `MusicPlaybackService` (`MediaSessionService`): background play, kontrol notifikasi/lockscreen, shuffle, repeat, auto-next, otomatis jeda saat putar video
 - [x] `MusicMiniPlayer` (docked di atas nav bar) + `FullMusicPlayerSheet` (blur artwork, tab Sampul / Lirik sync tap-to-seek, slider, sheet Antrean)
+- [x] Upgrade **Better Lyrics** (`lyrics-api.boidu.dev/getLyrics` — parser TTML word-by-word + smooth 60ms ticker + highlight per kata + badge sumber, fallback otomatis ke LRCLIB)
 
 ### Sprint 4 — Pengalaman Pemakaian Harian
 - [ ] *Background playback* dengan `MediaSessionService` + notifikasi kontrol media

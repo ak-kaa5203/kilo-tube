@@ -300,7 +300,7 @@ object MusicPlayerController {
                         )
                     }
                 }
-                delay(400L)
+                delay(if (_state.value.isExpanded) 60L else 400L)
             }
         }
     }

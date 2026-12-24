@@ -12,6 +12,9 @@ import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQu
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.StringReader
 
 data class MusicTrack(
     val url: String,
@@ -21,14 +24,32 @@ data class MusicTrack(
     val durationSeconds: Long
 )
 
+data class LyricWord(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String,
+    val trailingSpace: Boolean = true
+)
+
 data class LyricLine(
     val timestampMs: Long,
-    val text: String
+    val endMs: Long = 0L,
+    val text: String,
+    val words: List<LyricWord> = emptyList(),
+    val isBackground: Boolean = false
 )
+
+enum class LyricsSource(val label: String) {
+    BETTER_LYRICS_WORD("Better Lyrics • Word-by-word"),
+    BETTER_LYRICS_LINE("Better Lyrics • Synced"),
+    LRCLIB_SYNCED("LRCLIB • Synced"),
+    LRCLIB_PLAIN("LRCLIB • Plain")
+}
 
 data class TrackLyrics(
     val syncedLines: List<LyricLine>,
-    val plainText: String?
+    val plainText: String?,
+    val source: LyricsSource = LyricsSource.LRCLIB_SYNCED
 )
 
 data class ResolvedAudio(
@@ -101,22 +122,57 @@ object YouTubeMusicRepository {
             }
         }
 
+    /**
+     * Fetches rich word-by-word TTML lyrics from Better Lyrics first,
+     * falling back gracefully to LRCLIB line-synced or plain lyrics.
+     */
     suspend fun fetchLyrics(track: MusicTrack): TrackLyrics? = withContext(Dispatchers.IO) {
-        runCatching {
-            val cleanTitle = track.title
-                .replace(Regex("\\s*[\\[(](official|lyric|lyrics|audio|video|hd|4k|mv).*?[\\])]", RegexOption.IGNORE_CASE), "")
-                .trim()
-            val cleanArtist = track.artist
-                .replace(" - Topic", "")
-                .substringBefore(",")
-                .substringBefore("&")
-                .trim()
+        val cleanTitle = cleanTrackTitle(track.title)
+        val cleanArtist = cleanArtistName(track.artist)
 
+        fetchFromBetterLyrics(cleanTitle, cleanArtist)?.let { return@withContext it }
+        if (cleanTitle != track.title) {
+            fetchFromBetterLyrics(track.title.trim(), cleanArtist)?.let { return@withContext it }
+        }
+        fetchFromLrcLib(cleanTitle, cleanArtist, track.durationSeconds)
+    }
+
+    private fun fetchFromBetterLyrics(title: String, artist: String): TrackLyrics? = runCatching {
+        val url = "https://lyrics-api.boidu.dev/getLyrics".toHttpUrl().newBuilder()
+            .addQueryParameter("s", title)
+            .addQueryParameter("a", artist)
+            .build()
+
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "KiloTube/0.3 (Android)")
+            .build()
+
+        OkHttpDownloader.sharedClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching null
+            val body = resp.body?.string().orEmpty()
+            if (body.isBlank()) return@runCatching null
+            val json = JSONObject(body)
+            val ttml = json.optString("ttml").takeIf { it.isNotBlank() && it != "null" }
+                ?: return@runCatching null
+            val lines = parseTtml(ttml)
+            if (lines.isEmpty()) return@runCatching null
+            val hasWords = lines.any { it.words.isNotEmpty() }
+            TrackLyrics(
+                syncedLines = lines,
+                plainText = null,
+                source = if (hasWords) LyricsSource.BETTER_LYRICS_WORD else LyricsSource.BETTER_LYRICS_LINE
+            )
+        }
+    }.getOrNull()
+
+    private fun fetchFromLrcLib(title: String, artist: String, durationSeconds: Long): TrackLyrics? =
+        runCatching {
             val urlBuilder = "https://lrclib.net/api/get".toHttpUrl().newBuilder()
-                .addQueryParameter("track_name", cleanTitle.ifBlank { track.title })
-                .addQueryParameter("artist_name", cleanArtist)
-            if (track.durationSeconds > 0) {
-                urlBuilder.addQueryParameter("duration", track.durationSeconds.toString())
+                .addQueryParameter("track_name", title)
+                .addQueryParameter("artist_name", artist)
+            if (durationSeconds > 0) {
+                urlBuilder.addQueryParameter("duration", durationSeconds.toString())
             }
 
             val req = Request.Builder()
@@ -130,8 +186,145 @@ object YouTubeMusicRepository {
                 val synced = json.optString("syncedLyrics").takeIf { it.isNotBlank() && it != "null" }
                 val plain = json.optString("plainLyrics").takeIf { it.isNotBlank() && it != "null" }
                 val lines = synced?.let { parseLrc(it) }.orEmpty()
-                if (lines.isEmpty() && plain.isNullOrBlank()) null
-                else TrackLyrics(syncedLines = lines, plainText = plain)
+                when {
+                    lines.isNotEmpty() -> TrackLyrics(
+                        syncedLines = lines,
+                        plainText = plain,
+                        source = LyricsSource.LRCLIB_SYNCED
+                    )
+                    !plain.isNullOrBlank() -> TrackLyrics(
+                        syncedLines = emptyList(),
+                        plainText = plain,
+                        source = LyricsSource.LRCLIB_PLAIN
+                    )
+                    else -> null
+                }
+            }
+        }.getOrNull()
+
+    private fun parseTtml(ttml: String): List<LyricLine> {
+        val result = mutableListOf<LyricLine>()
+        val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
+        val parser = factory.newPullParser().apply { setInput(StringReader(ttml)) }
+
+        var inP = false
+        var pBeginMs = 0L
+        var pEndMs = 0L
+        var pIsBg = false
+        val pText = StringBuilder()
+        val pWords = mutableListOf<LyricWord>()
+
+        var inSpan = false
+        var spanBeginMs = 0L
+        var spanEndMs = 0L
+        var spanIsBg = false
+        val spanText = StringBuilder()
+
+        var eventType = parser.eventType
+        while (eventType != XmlPullParser.END_DOCUMENT) {
+            when (eventType) {
+                XmlPullParser.START_TAG -> {
+                    when (parser.name.lowercase()) {
+                        "p" -> {
+                            inP = true
+                            pBeginMs = parseTtmlTimeMs(parser.getAttributeValue(null, "begin")) ?: 0L
+                            pEndMs = parseTtmlTimeMs(parser.getAttributeValue(null, "end")) ?: 0L
+                            val role = parser.getAttributeValue(null, "ttm:role")
+                            pIsBg = role == "x-bg"
+                            pText.clear()
+                            pWords.clear()
+                        }
+                        "span" if inP -> {
+                            val role = parser.getAttributeValue(null, "ttm:role")
+                            val begin = parseTtmlTimeMs(parser.getAttributeValue(null, "begin"))
+                            val end = parseTtmlTimeMs(parser.getAttributeValue(null, "end"))
+                            if (begin != null && end != null) {
+                                inSpan = true
+                                spanBeginMs = begin
+                                spanEndMs = end
+                                spanIsBg = role == "x-bg"
+                                spanText.clear()
+                            }
+                        }
+                    }
+                }
+                XmlPullParser.TEXT -> {
+                    val txt = parser.text.orEmpty()
+                    if (inSpan) {
+                        spanText.append(txt)
+                    } else if (inP) {
+                        // Preserve whitespace between spans by marking previous word trailingSpace
+                        if (txt.isNotEmpty() && txt.all { it.isWhitespace() } && pWords.isNotEmpty()) {
+                            val last = pWords.removeAt(pWords.lastIndex)
+                            pWords.add(last.copy(trailingSpace = true))
+                        }
+                        pText.append(txt)
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    when (parser.name.lowercase()) {
+                        "span" if inSpan -> {
+                            val wordText = spanText.toString().trim()
+                            if (wordText.isNotEmpty() && !spanIsBg) {
+                                pWords.add(
+                                    LyricWord(
+                                        startMs = spanBeginMs,
+                                        endMs = spanEndMs.coerceAtLeast(spanBeginMs + 40L),
+                                        text = wordText,
+                                        trailingSpace = false
+                                    )
+                                )
+                                if (pText.isNotEmpty() && !pText.last().isWhitespace()) {
+                                    pText.append(" ")
+                                }
+                                pText.append(wordText)
+                            }
+                            inSpan = false
+                        }
+                        "p" if inP -> {
+                            val lineText = if (pWords.isNotEmpty()) {
+                                buildString {
+                                    pWords.forEachIndexed { idx, w ->
+                                        append(w.text)
+                                        if (idx < pWords.lastIndex && w.trailingSpace) append(" ")
+                                    }
+                                }.trim()
+                            } else {
+                                pText.toString().trim().replace(Regex("\\s+"), " ")
+                            }
+
+                            if (lineText.isNotEmpty()) {
+                                result.add(
+                                    LyricLine(
+                                        timestampMs = pBeginMs,
+                                        endMs = pEndMs,
+                                        text = lineText,
+                                        words = pWords.toList(),
+                                        isBackground = pIsBg
+                                    )
+                                )
+                            }
+                            inP = false
+                        }
+                    }
+                }
+            }
+            eventType = parser.next()
+        }
+        return result.sortedBy { it.timestampMs }
+    }
+
+    private fun parseTtmlTimeMs(raw: String?): Long? {
+        if (raw.isNullOrBlank()) return null
+        val s = raw.trim().removeSuffix("s")
+        val parts = s.split(":")
+        return runCatching {
+            when (parts.size) {
+                1 -> (parts[0].toDouble() * 1000.0).toLong()
+                2 -> ((parts[0].toLong() * 60.0) + parts[1].toDouble()).let { (it * 1000.0).toLong() }
+                3 -> ((parts[0].toLong() * 3600.0) + (parts[1].toLong() * 60.0) + parts[2].toDouble())
+                    .let { (it * 1000.0).toLong() }
+                else -> null
             }
         }.getOrNull()
     }
@@ -154,6 +347,21 @@ object YouTubeMusicRepository {
             else LyricLine(timestampMs = min * 60_000L + sec * 1_000L + ms, text = text)
         }
     }
+
+    private fun cleanTrackTitle(title: String): String =
+        title.replace(
+            Regex("\\s*[\\[(](official|lyric|lyrics|audio|video|hd|4k|mv|visualizer|music video).*?[\\])]", RegexOption.IGNORE_CASE),
+            ""
+        ).replace(Regex("\\s*ft\\..*$", RegexOption.IGNORE_CASE), "").trim().ifBlank { title }
+
+    private fun cleanArtistName(artist: String): String =
+        artist.replace(" - Topic", "")
+            .replace("VEVO", "", ignoreCase = true)
+            .substringBefore(",")
+            .substringBefore("&")
+            .substringBefore("feat.")
+            .substringBefore("ft.")
+            .trim()
 
     private fun StreamInfoItem.toMusicTrack(): MusicTrack = MusicTrack(
         url = url,

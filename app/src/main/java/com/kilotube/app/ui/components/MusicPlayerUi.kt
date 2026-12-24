@@ -76,6 +76,15 @@ import coil3.compose.AsyncImage
 import com.kilotube.app.data.MusicPlayerController
 import com.kilotube.app.data.MusicPlayerState
 import com.kilotube.app.data.formatDuration
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import com.kilotube.app.data.LyricLine
+import com.kilotube.app.data.LyricsSource
 
 @Composable
 fun MusicMiniPlayer(
@@ -584,7 +593,7 @@ private fun LyricsPanel(state: MusicPlayerState) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator(color = Color.White)
                 Spacer(modifier = Modifier.height(10.dp))
-                Text("Mencari lirik (LRCLIB)...", color = Color(0xAAFFFFFF))
+                Text("Mencari lirik (Better Lyrics)...", color = Color(0xAAFFFFFF))
             }
         }
         state.lyrics == null -> {
@@ -603,28 +612,56 @@ private fun LyricsPanel(state: MusicPlayerState) {
                 listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
             }
 
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(vertical = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                itemsIndexed(lines) { index, line ->
-                    val isActive = index == activeIndex
-                    Text(
-                        text = line.text,
-                        style = if (isActive) {
-                            MaterialTheme.typography.titleLarge
-                        } else {
-                            MaterialTheme.typography.titleMedium
-                        },
-                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                        color = if (isActive) Color.White else Color(0x66FFFFFF),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { MusicPlayerController.seekTo(line.timestampMs) }
-                            .padding(horizontal = 8.dp)
-                    )
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Source pill badge
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Surface(
+                        color = Color(0x28FFFFFF),
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text(
+                            text = state.lyrics.source.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xDDFFFFFF),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(vertical = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    itemsIndexed(lines) { index, line ->
+                        val isActive = index == activeIndex
+                        val isPast = index < activeIndex
+                        val scale by animateFloatAsState(
+                            targetValue = if (isActive) 1.04f else 1.0f,
+                            label = "lyricScale"
+                        )
+
+                        BetterLyricLineView(
+                            line = line,
+                            positionMs = state.positionMs,
+                            isActive = isActive,
+                            isPast = isPast,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                                .clickable { MusicPlayerController.seekTo(line.timestampMs) }
+                                .padding(horizontal = 10.dp)
+                        )
+                    }
                 }
             }
         }
@@ -635,6 +672,18 @@ private fun LyricsPanel(state: MusicPlayerState) {
                     .verticalScroll(rememberScrollState())
                     .padding(vertical = 12.dp, horizontal = 8.dp)
             ) {
+                Surface(
+                    color = Color(0x28FFFFFF),
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.padding(bottom = 14.dp)
+                ) {
+                    Text(
+                        text = state.lyrics.source.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xDDFFFFFF),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
                 Text(
                     text = state.lyrics.plainText,
                     style = MaterialTheme.typography.bodyLarge,
@@ -642,5 +691,65 @@ private fun LyricsPanel(state: MusicPlayerState) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun BetterLyricLineView(
+    line: LyricLine,
+    positionMs: Long,
+    isActive: Boolean,
+    isPast: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val style = if (isActive) {
+        MaterialTheme.typography.headlineSmall
+    } else {
+        MaterialTheme.typography.titleLarge
+    }
+
+    if (line.words.isNotEmpty() && isActive) {
+        val annotated = buildAnnotatedString {
+            line.words.forEachIndexed { idx, word ->
+                val wordColor = when {
+                    positionMs >= word.endMs -> Color.White
+                    positionMs >= word.startMs -> {
+                        val frac = ((positionMs - word.startMs).toFloat() /
+                            (word.endMs - word.startMs).coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                        Color.White.copy(alpha = 0.45f + 0.55f * frac)
+                    }
+                    else -> Color.White.copy(alpha = 0.35f)
+                }
+                withStyle(
+                    SpanStyle(
+                        color = wordColor,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                ) {
+                    append(word.text)
+                }
+                if (idx < line.words.lastIndex && word.trailingSpace) {
+                    append(" ")
+                }
+            }
+        }
+        Text(
+            text = annotated,
+            style = style,
+            modifier = modifier
+        )
+    } else {
+        val color = when {
+            isActive -> Color.White
+            isPast -> Color.White.copy(alpha = 0.32f)
+            else -> Color.White.copy(alpha = 0.45f)
+        }
+        Text(
+            text = line.text,
+            style = style,
+            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.SemiBold,
+            color = color,
+            modifier = modifier
+        )
     }
 }
