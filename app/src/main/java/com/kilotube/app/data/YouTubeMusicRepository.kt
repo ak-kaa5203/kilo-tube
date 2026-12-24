@@ -1,5 +1,6 @@
 package com.kilotube.app.data
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -15,6 +16,7 @@ import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.StringReader
+import kotlin.math.abs
 
 data class MusicTrack(
     val url: String,
@@ -59,6 +61,7 @@ data class ResolvedAudio(
 )
 
 object YouTubeMusicRepository {
+    private const val TAG = "KiloTubeLyrics"
     private val service = ServiceList.YouTube
 
     suspend fun searchSongs(query: String): Result<List<MusicTrack>> =
@@ -123,28 +126,59 @@ object YouTubeMusicRepository {
         }
 
     /**
-     * Fetches rich word-by-word TTML lyrics from Better Lyrics first,
-     * falling back gracefully to LRCLIB line-synced or plain lyrics.
+     * Fetches rich word-by-word TTML lyrics from Better Lyrics first (with strict
+     * duration matching so wrong-song matches are rejected), falling back cleanly
+     * to LRCLIB line-synced or plain lyrics.
      */
     suspend fun fetchLyrics(track: MusicTrack): TrackLyrics? = withContext(Dispatchers.IO) {
-        val cleanTitle = cleanTrackTitle(track.title)
-        val cleanArtist = cleanArtistName(track.artist)
+        val (parsedArtist, parsedTitle) = splitArtistTitleIfNeeded(track.artist, track.title)
+        val cleanTitle = cleanTrackTitle(parsedTitle)
+        val cleanArtist = cleanArtistName(parsedArtist)
 
-        fetchFromBetterLyrics(cleanTitle, cleanArtist)?.let { return@withContext it }
-        if (cleanTitle != track.title) {
-            fetchFromBetterLyrics(track.title.trim(), cleanArtist)?.let { return@withContext it }
+        Log.d(TAG, "Fetching lyrics: title='$cleanTitle' artist='$cleanArtist' dur=${track.durationSeconds}s")
+
+        // Prefer Better Lyrics when duration matches closely (within 10s)
+        fetchFromBetterLyrics(cleanTitle, cleanArtist, track.durationSeconds)?.let {
+            Log.d(TAG, "Matched ${it.source.label} (${it.syncedLines.size} lines)")
+            return@withContext it
         }
-        fetchFromLrcLib(cleanTitle, cleanArtist, track.durationSeconds)
+
+        fetchFromLrcLib(cleanTitle, cleanArtist, track.durationSeconds)?.let {
+            Log.d(TAG, "Matched ${it.source.label} (${it.syncedLines.size} lines)")
+            return@withContext it
+        }
+
+        null
     }
 
-    private fun fetchFromBetterLyrics(title: String, artist: String): TrackLyrics? = runCatching {
-        val url = "https://lyrics-api.boidu.dev/getLyrics".toHttpUrl().newBuilder()
+    private fun splitArtistTitleIfNeeded(rawArtist: String, rawTitle: String): Pair<String, String> {
+        val separators = listOf(" - ", " – ", " — ")
+        for (sep in separators) {
+            if (rawTitle.contains(sep)) {
+                val left = rawTitle.substringBefore(sep).trim()
+                val right = rawTitle.substringAfter(sep).trim()
+                if (left.isNotBlank() && right.isNotBlank()) {
+                    return left to right
+                }
+            }
+        }
+        return rawArtist to rawTitle
+    }
+
+    private fun fetchFromBetterLyrics(
+        title: String,
+        artist: String,
+        expectedDurationSec: Long
+    ): TrackLyrics? = runCatching {
+        val urlBuilder = "https://lyrics-api.boidu.dev/getLyrics".toHttpUrl().newBuilder()
             .addQueryParameter("s", title)
             .addQueryParameter("a", artist)
-            .build()
+        if (expectedDurationSec > 0) {
+            urlBuilder.addQueryParameter("d", expectedDurationSec.toString())
+        }
 
         val req = Request.Builder()
-            .url(url)
+            .url(urlBuilder.build())
             .header("User-Agent", "KiloTube/0.3 (Android)")
             .build()
 
@@ -155,11 +189,22 @@ object YouTubeMusicRepository {
             val json = JSONObject(body)
             val ttml = json.optString("ttml").takeIf { it.isNotBlank() && it != "null" }
                 ?: return@runCatching null
-            val lines = parseTtml(ttml)
-            if (lines.isEmpty()) return@runCatching null
-            val hasWords = lines.any { it.words.isNotEmpty() }
+
+            val parsed = parseTtml(ttml)
+            if (parsed.lines.isEmpty()) return@runCatching null
+
+            // Reject mismatched songs when TTML reports a very different duration (> 12s off)
+            if (expectedDurationSec > 0 && parsed.durationMs > 0) {
+                val diffSec = abs(expectedDurationSec - parsed.durationMs / 1000L)
+                if (diffSec > 12L) {
+                    Log.w(TAG, "Rejecting Better Lyrics mismatch: diff=${diffSec}s (expected=${expectedDurationSec}s, got=${parsed.durationMs / 1000L}s)")
+                    return@runCatching null
+                }
+            }
+
+            val hasWords = parsed.lines.any { it.words.isNotEmpty() }
             TrackLyrics(
-                syncedLines = lines,
+                syncedLines = parsed.lines,
                 plainText = null,
                 source = if (hasWords) LyricsSource.BETTER_LYRICS_WORD else LyricsSource.BETTER_LYRICS_LINE
             )
@@ -202,8 +247,15 @@ object YouTubeMusicRepository {
             }
         }.getOrNull()
 
-    private fun parseTtml(ttml: String): List<LyricLine> {
+    private data class ParsedTtml(
+        val lines: List<LyricLine>,
+        val durationMs: Long
+    )
+
+    private fun parseTtml(ttml: String): ParsedTtml {
         val result = mutableListOf<LyricLine>()
+        var bodyDurationMs = 0L
+
         val factory = XmlPullParserFactory.newInstance().apply { isNamespaceAware = false }
         val parser = factory.newPullParser().apply { setInput(StringReader(ttml)) }
 
@@ -225,6 +277,9 @@ object YouTubeMusicRepository {
             when (eventType) {
                 XmlPullParser.START_TAG -> {
                     when (parser.name.lowercase()) {
+                        "body" -> {
+                            bodyDurationMs = parseTtmlTimeMs(parser.getAttributeValue(null, "dur")) ?: 0L
+                        }
                         "p" -> {
                             inP = true
                             pBeginMs = parseTtmlTimeMs(parser.getAttributeValue(null, "begin")) ?: 0L
@@ -253,8 +308,7 @@ object YouTubeMusicRepository {
                     if (inSpan) {
                         spanText.append(txt)
                     } else if (inP) {
-                        // Preserve whitespace between spans by marking previous word trailingSpace
-                        if (txt.isNotEmpty() && txt.all { it.isWhitespace() } && pWords.isNotEmpty()) {
+                        if (txt.any { it.isWhitespace() } && pWords.isNotEmpty()) {
                             val last = pWords.removeAt(pWords.lastIndex)
                             pWords.add(last.copy(trailingSpace = true))
                         }
@@ -264,14 +318,15 @@ object YouTubeMusicRepository {
                 XmlPullParser.END_TAG -> {
                     when (parser.name.lowercase()) {
                         "span" if inSpan -> {
-                            val wordText = spanText.toString().trim()
+                            val rawWord = spanText.toString()
+                            val wordText = rawWord.trim()
                             if (wordText.isNotEmpty() && !spanIsBg) {
                                 pWords.add(
                                     LyricWord(
                                         startMs = spanBeginMs,
                                         endMs = spanEndMs.coerceAtLeast(spanBeginMs + 40L),
                                         text = wordText,
-                                        trailingSpace = false
+                                        trailingSpace = rawWord.lastOrNull()?.isWhitespace() == true
                                     )
                                 )
                                 if (pText.isNotEmpty() && !pText.last().isWhitespace()) {
@@ -311,7 +366,10 @@ object YouTubeMusicRepository {
             }
             eventType = parser.next()
         }
-        return result.sortedBy { it.timestampMs }
+        return ParsedTtml(
+            lines = result.sortedBy { it.timestampMs },
+            durationMs = bodyDurationMs
+        )
     }
 
     private fun parseTtmlTimeMs(raw: String?): Long? {
@@ -350,17 +408,21 @@ object YouTubeMusicRepository {
 
     private fun cleanTrackTitle(title: String): String =
         title.replace(
-            Regex("\\s*[\\[(](official|lyric|lyrics|audio|video|hd|4k|mv|visualizer|music video).*?[\\])]", RegexOption.IGNORE_CASE),
+            Regex("\\s*[\\[(](official|lyric|lyrics|audio|video|hd|4k|mv|visualizer|music video|lirik|remaster).*?[\\])]", RegexOption.IGNORE_CASE),
             ""
-        ).replace(Regex("\\s*ft\\..*$", RegexOption.IGNORE_CASE), "").trim().ifBlank { title }
+        ).replace(Regex("\\s*(feat\\.|ft\\.).*$", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifBlank { title }
 
     private fun cleanArtistName(artist: String): String =
         artist.replace(" - Topic", "")
             .replace("VEVO", "", ignoreCase = true)
+            .replace(Regex("\\s*official.*$", RegexOption.IGNORE_CASE), "")
             .substringBefore(",")
             .substringBefore("&")
             .substringBefore("feat.")
             .substringBefore("ft.")
+            .substringBefore(" x ")
             .trim()
 
     private fun StreamInfoItem.toMusicTrack(): MusicTrack = MusicTrack(

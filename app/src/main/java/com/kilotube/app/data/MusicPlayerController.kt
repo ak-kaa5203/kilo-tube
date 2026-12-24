@@ -1,10 +1,13 @@
 package com.kilotube.app.data
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -164,10 +167,10 @@ object MusicPlayerController {
                     player.prepare()
                     player.playWhenReady = true
 
-                    // Start foreground MediaSessionService for smooth background/lockscreen play
+                    // Connect MediaSessionService smoothly without risking ForegroundService timeout
                     runCatching {
                         val intent = Intent(ctx, MusicPlaybackService::class.java)
-                        ContextCompat.startForegroundService(ctx, intent)
+                        ctx.startService(intent)
                     }
 
                     // If queue only had this single track, populate Up Next from related tracks

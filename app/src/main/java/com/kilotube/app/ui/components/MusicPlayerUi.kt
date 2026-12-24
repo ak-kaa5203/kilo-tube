@@ -79,6 +79,7 @@ import com.kilotube.app.data.formatDuration
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -657,6 +658,7 @@ private fun LyricsPanel(state: MusicPlayerState) {
                                 .graphicsLayer {
                                     scaleX = scale
                                     scaleY = scale
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
                                 }
                                 .clickable { MusicPlayerController.seekTo(line.timestampMs) }
                                 .padding(horizontal = 10.dp)
