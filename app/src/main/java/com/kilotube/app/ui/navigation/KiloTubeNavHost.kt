@@ -16,13 +16,14 @@ import androidx.compose.ui.Modifier
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.kilotube.app.MainActivity
 import com.kilotube.app.data.MusicPlayerController
+import com.kilotube.app.data.VideoPlayerController
 import com.kilotube.app.ui.components.FullMusicPlayerSheet
 import com.kilotube.app.ui.components.MusicMiniPlayer
+import com.kilotube.app.ui.components.VideoMiniPlayer
 import com.kilotube.app.ui.screens.ChannelScreen
 import com.kilotube.app.ui.screens.HomeScreen
 import com.kilotube.app.ui.screens.LoginScreen
@@ -36,29 +37,26 @@ private object Routes {
     const val SEARCH = "search"
     const val LOGIN = "login"
     const val CHANNEL = "channel?url={url}"
-    const val PLAYER = "player?url={url}"
     fun channel(url: String) = "channel?url=${Uri.encode(url)}"
-    fun player(url: String) = "player?url=${Uri.encode(url)}"
 }
 
 @Composable
 fun KiloTubeNavHost(activity: MainActivity) {
     val navController = rememberNavController()
-    val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route
     val musicState by MusicPlayerController.state.collectAsState()
+    val videoState by VideoPlayerController.state.collectAsState()
     val pendingVideoUrl by activity.pendingVideoUrl.collectAsState()
     val isInPip by activity.isInPip.collectAsState()
 
-    // Open incoming deep links (youtube.com / youtu.be / share sheet) directly in PlayerScreen
+    // Open incoming deep links (youtube.com / youtu.be / share sheet) right in the persistent player overlay!
     LaunchedEffect(pendingVideoUrl) {
         val url = pendingVideoUrl ?: return@LaunchedEffect
         activity.consumePendingVideoUrl()
-        navController.navigate(Routes.player(url))
+        VideoPlayerController.openVideo(url, preview = null)
     }
 
-    val isPlayerRoute = currentRoute?.startsWith("player") == true
-    val showMiniPlayer = !isPlayerRoute && !isInPip && musicState.currentTrack != null
+    val showVideoMini = videoState.activeUrl != null && !videoState.isExpanded && !isInPip
+    val showMusicMini = musicState.currentTrack != null && !showVideoMini && !isInPip
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -79,7 +77,7 @@ fun KiloTubeNavHost(activity: MainActivity) {
                             onOpenSearch = { navController.navigate(Routes.SEARCH) },
                             onOpenLogin = { navController.navigate(Routes.LOGIN) },
                             onOpenChannel = { chUrl -> navController.navigate(Routes.channel(chUrl)) },
-                            onVideoClick = { item -> navController.navigate(Routes.player(item.url)) }
+                            onVideoClick = { item -> VideoPlayerController.openVideo(item.url, item) }
                         )
                     }
 
@@ -99,7 +97,7 @@ fun KiloTubeNavHost(activity: MainActivity) {
                     composable(Routes.SEARCH) {
                         SearchScreen(
                             onBack = { navController.popBackStack() },
-                            onVideoClick = { item -> navController.navigate(Routes.player(item.url)) }
+                            onVideoClick = { item -> VideoPlayerController.openVideo(item.url, item) }
                         )
                     }
 
@@ -122,30 +120,19 @@ fun KiloTubeNavHost(activity: MainActivity) {
                         ChannelScreen(
                             channelUrl = Uri.decode(chUrl),
                             onBack = { navController.popBackStack() },
-                            onVideoClick = { item -> navController.navigate(Routes.player(item.url)) }
-                        )
-                    }
-
-                    composable(
-                        route = Routes.PLAYER,
-                        arguments = listOf(
-                            navArgument("url") { type = NavType.StringType }
-                        )
-                    ) { backStack ->
-                        val videoUrl = backStack.arguments?.getString("url").orEmpty()
-                        PlayerScreen(
-                            initialVideoUrl = Uri.decode(videoUrl),
-                            activity = activity,
-                            isInPip = isInPip,
-                            onOpenChannel = { chUrl -> navController.navigate(Routes.channel(chUrl)) },
-                            onBack = { navController.popBackStack() }
+                            onVideoClick = { item -> VideoPlayerController.openVideo(item.url, item) }
                         )
                     }
                 }
             }
 
-            // Floating mini-player ONLY when music is active — no bulky bottom nav bar!
-            if (showMiniPlayer) {
+            if (showVideoMini) {
+                VideoMiniPlayer(
+                    state = videoState,
+                    onExpand = { VideoPlayerController.expand() },
+                    modifier = Modifier.navigationBarsPadding()
+                )
+            } else if (showMusicMini) {
                 MusicMiniPlayer(
                     state = musicState,
                     onExpand = { MusicPlayerController.setExpanded(true) },
@@ -154,8 +141,22 @@ fun KiloTubeNavHost(activity: MainActivity) {
             }
         }
 
+        // Persistent video overlay: Home/Music/Search stay alive underneath — NEVER refreshes on return!
         AnimatedVisibility(
-            visible = musicState.isExpanded && musicState.currentTrack != null && !isInPip,
+            visible = videoState.activeUrl != null && (videoState.isExpanded || isInPip),
+            enter = slideInVertically { it },
+            exit = slideOutVertically { it }
+        ) {
+            PlayerScreen(
+                activity = activity,
+                isInPip = isInPip,
+                onOpenChannel = { chUrl -> navController.navigate(Routes.channel(chUrl)) },
+                onMinimize = { VideoPlayerController.minimize() }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = musicState.isExpanded && musicState.currentTrack != null && !isInPip && !videoState.isExpanded,
             enter = slideInVertically { it },
             exit = slideOutVertically { it }
         ) {

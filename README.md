@@ -13,9 +13,12 @@ A clean, lightweight, ad-free Android YouTube client built from scratch using **
 - **Video / Audio Playback:** AndroidX Media3 ExoPlayer (`1.8.0`) — adaptive video+audio merge (`MergingMediaSource`) with automatic muxed fallback
 - **Build:** AGP `8.13.2`, Kotlin `2.5.0`, Gradle `8.14.x`, `compileSdk 36`, `minSdk 26`
 
-## Current Status — Sprint 5 (Full YouTube + YouTube Music + Offline Downloads)
-- [x] **Clean Top Pill Switcher** (`Video` | `Musik`) — no bulky bottom navigation bar; floating mini-player appears only when music is playing
-- [x] **Home / Trending & Personalized Feed** (`Untuk Kamu` when signed in via `InnerTubeClient`) with category chips (`Trending`, `Musik`, `Gaming`, `Tech`, `Podcast`)
+## Current Status — Sprint 7 (Full YouTube + YouTube Music + Offline + Persistent Mini-Players)
+- [x] **Clean Top Pill Switcher** (`Video` | `Musik`) — no bulky bottom navigation bar; floating video/music mini-players appear only when active
+- [x] **Reactive Keep-Alive Feeds + Infinite Scroll Pagination** — `Untuk Kamu` (personalized `InnerTubeClient`), `Trending`, category tabs, and `Musik` preserve scroll positions and never reload on back navigation; pull-to-refresh or tap the logo to refresh
+- [x] **Custom Loading Animations** — pulsing halo + equalizer wave `VideoStageLoader` and animated shimmer `VideoDetailSkeleton`
+- [x] **Persistent Video Overlay & `VideoMiniPlayer`** — minimize any playing video with Back/arrow-down and keep browsing Home/Music/Search without interrupting playback or SponsorBlock
+- [x] **Original Audio Track Priority** — always picks `AudioTrackType.ORIGINAL` over auto-dubbed tracks, plus manual audio track picker when multiple languages exist; HTML-cleaned descriptions, comments, and channel bios
 - [x] **Google WebView Login & Logout** with local **Android Keystore AES-256-GCM** encrypted session storage
 - [x] **Integrated YouTube Music (`KiloMusic`)** — `music.youtube.com` song search, mood chips, **audio-only** streaming, persistent **Mini-Player**, **Full Music Player** with blurred artwork, **Better Lyrics** word-by-word TTML karaoke (with automatic **LRCLIB** fallback & tap-to-seek), queue sheet, shuffle/repeat, and **`MediaSessionService` background playback**
 - [x] **Spotify-Style Opt-In Offline Downloads** — 4 MB chunked download saving audio, cover art & **offline Better Lyrics / LRCLIB**, **`Tersimpan (N)`** filter with total MB tracker, instant **0 KB airplane-mode playback**, delete single / clear all

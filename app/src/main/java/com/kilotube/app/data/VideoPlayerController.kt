@@ -1,0 +1,440 @@
+package com.kilotube.app.data
+
+import android.content.Context
+import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class VideoPlayerState(
+    val activeUrl: String? = null,
+    val previewCard: VideoCardItem? = null,
+    val detail: VideoDetail? = null,
+    val selectedStream: VideoStreamOption? = null,
+    val selectedAudioTrack: AudioTrackOption? = null,
+    val selectedSubtitle: SubtitleOption? = null,
+    val playbackSpeed: Float = 1.0f,
+    val backgroundAudioEnabled: Boolean = false,
+    val isExpanded: Boolean = false,
+    val isLoading: Boolean = false,
+    val isBuffering: Boolean = false,
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val errorMessage: String? = null,
+    val playerError: String? = null,
+    val sponsorSegments: List<SponsorSegment> = emptyList(),
+    val skippedSegmentStarts: Set<Long> = emptySet(),
+    val sponsorToastText: String? = null,
+    val dislikeCount: Long? = null,
+    val comments: List<CommentItem> = emptyList(),
+    val commentsLoading: Boolean = false,
+    val commentsLoadedForUrl: String? = null
+)
+
+/**
+ * Persistent process-scoped video controller so returning to Home / Music / Search
+ * minimizes the video into a floating mini-player instead of killing playback!
+ */
+@OptIn(UnstableApi::class)
+object VideoPlayerController {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var appContext: Context? = null
+    private var exoPlayer: ExoPlayer? = null
+    private var loadJob: Job? = null
+    private var tickerJob: Job? = null
+    private var toastJob: Job? = null
+
+    private val _state = MutableStateFlow(VideoPlayerState())
+    val state: StateFlow<VideoPlayerState> = _state.asStateFlow()
+
+    private val dataSourceFactory by lazy {
+        OkHttpDataSource.Factory(OkHttpDownloader.playbackClient)
+    }
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    fun getOrCreatePlayer(context: Context): ExoPlayer {
+        appContext = context.applicationContext
+        exoPlayer?.let { return it }
+
+        val player = ExoPlayer.Builder(context.applicationContext)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .setUsage(C.USAGE_MEDIA)
+                    .build(),
+                true
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                _state.update { it.copy(isPlaying = isPlaying) }
+                if (isPlaying) startTicker() else stopTicker()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                _state.update {
+                    it.copy(
+                        isBuffering = playbackState == Player.STATE_BUFFERING,
+                        durationMs = if (player.duration > 0L) player.duration else it.durationMs
+                    )
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val cur = _state.value
+                val d = cur.detail
+                if (d != null) {
+                    if (cur.selectedSubtitle != null) {
+                        _state.update { it.copy(selectedSubtitle = null) }
+                        playOptionInternal(d, cur.selectedStream, null, cur.selectedAudioTrack, preservePosition = true)
+                        return
+                    }
+                    if (cur.selectedStream != null && !cur.selectedStream.isMuxed) {
+                        val muxedFallback = d.streamOptions.firstOrNull { it.isMuxed }
+                        if (muxedFallback != null) {
+                            _state.update { it.copy(selectedStream = muxedFallback) }
+                            playOptionInternal(d, muxedFallback, null, cur.selectedAudioTrack, preservePosition = true)
+                            return
+                        }
+                    }
+                    if (!d.hlsUrl.isNullOrBlank() && cur.selectedStream != null) {
+                        _state.update { it.copy(selectedStream = null) }
+                        val hlsSource = HlsMediaSource.Factory(dataSourceFactory)
+                            .createMediaSource(MediaItem.fromUri(d.hlsUrl))
+                        player.setMediaSource(hlsSource)
+                        player.prepare()
+                        player.playWhenReady = true
+                        return
+                    }
+                }
+                _state.update {
+                    it.copy(playerError = error.localizedMessage ?: "Gagal memutar stream")
+                }
+            }
+        })
+
+        exoPlayer = player
+        return player
+    }
+
+    fun openVideo(url: String, preview: VideoCardItem? = null) {
+        val ctx = appContext ?: return
+        MusicPlayerController.pause()
+
+        // If user re-taps the currently loaded video, just expand immediately without reloading!
+        val current = _state.value
+        if (current.activeUrl == url && current.detail != null && current.errorMessage == null && current.playerError == null) {
+            _state.update { it.copy(isExpanded = true) }
+            return
+        }
+
+        val player = getOrCreatePlayer(ctx)
+        player.stop()
+
+        _state.update {
+            it.copy(
+                activeUrl = url,
+                previewCard = preview ?: it.previewCard?.takeIf { p -> p.url == url },
+                detail = null,
+                selectedStream = null,
+                selectedAudioTrack = null,
+                selectedSubtitle = null,
+                isExpanded = true,
+                isLoading = true,
+                isBuffering = true,
+                positionMs = 0L,
+                durationMs = (preview?.durationSeconds ?: 0L) * 1000L,
+                errorMessage = null,
+                playerError = null,
+                sponsorSegments = emptyList(),
+                skippedSegmentStarts = emptySet(),
+                sponsorToastText = null,
+                dislikeCount = null,
+                comments = emptyList(),
+                commentsLoading = false,
+                commentsLoadedForUrl = null
+            )
+        }
+
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            YouTubeRepository.getVideoDetail(url)
+                .onSuccess { fetched ->
+                    val preferred = fetched.streamOptions
+                        .firstOrNull { !it.isMuxed && it.height in 720..1080 }
+                        ?: fetched.streamOptions.firstOrNull { it.height <= 1080 }
+                        ?: fetched.streamOptions.firstOrNull()
+                    val defaultAudio = fetched.audioTracks.firstOrNull { it.isOriginal }
+                        ?: fetched.audioTracks.firstOrNull()
+
+                    _state.update {
+                        it.copy(
+                            detail = fetched,
+                            selectedStream = preferred,
+                            selectedAudioTrack = defaultAudio,
+                            isLoading = false,
+                            durationMs = if (fetched.durationSeconds > 0) fetched.durationSeconds * 1000L else it.durationMs
+                        )
+                    }
+
+                    playOptionInternal(
+                        videoDetail = fetched,
+                        option = preferred,
+                        subtitle = null,
+                        audioOverride = defaultAudio,
+                        preservePosition = false
+                    )
+
+                    val vid = fetched.videoId
+                    if (!vid.isNullOrBlank()) {
+                        launch {
+                            val segs = YouTubeExtrasApi.fetchSponsorSegments(vid)
+                            if (_state.value.activeUrl == url) {
+                                _state.update { it.copy(sponsorSegments = segs) }
+                            }
+                        }
+                        launch {
+                            val dislikes = YouTubeExtrasApi.fetchDislikeCount(vid)
+                            if (_state.value.activeUrl == url) {
+                                _state.update { it.copy(dislikeCount = dislikes) }
+                            }
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _state.update {
+                        it.copy(
+                            isLoading = false,
+                            isBuffering = false,
+                            errorMessage = err.localizedMessage ?: "Gagal mengambil info video"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun reloadCurrent() {
+        val url = _state.value.activeUrl ?: return
+        val preview = _state.value.previewCard
+        _state.update { it.copy(detail = null, errorMessage = null, playerError = null) }
+        openVideo(url, preview)
+    }
+
+    fun selectStream(option: VideoStreamOption) {
+        val d = _state.value.detail ?: return
+        _state.update { it.copy(selectedStream = option) }
+        playOptionInternal(d, option, _state.value.selectedSubtitle, _state.value.selectedAudioTrack, preservePosition = true)
+    }
+
+    fun selectAudioTrack(track: AudioTrackOption) {
+        val d = _state.value.detail ?: return
+        _state.update { it.copy(selectedAudioTrack = track) }
+        playOptionInternal(d, _state.value.selectedStream, _state.value.selectedSubtitle, track, preservePosition = true)
+    }
+
+    fun selectSubtitle(subtitle: SubtitleOption?) {
+        val d = _state.value.detail ?: return
+        _state.update { it.copy(selectedSubtitle = subtitle) }
+        playOptionInternal(d, _state.value.selectedStream, subtitle, _state.value.selectedAudioTrack, preservePosition = true)
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        _state.update { it.copy(playbackSpeed = speed) }
+        exoPlayer?.playbackParameters = PlaybackParameters(speed)
+    }
+
+    fun toggleBackgroundAudio() {
+        _state.update { it.copy(backgroundAudioEnabled = !it.backgroundAudioEnabled) }
+    }
+
+    fun togglePlayPause() {
+        val p = exoPlayer ?: return
+        if (p.isPlaying) p.pause() else p.play()
+    }
+
+    fun pause() {
+        exoPlayer?.pause()
+    }
+
+    fun seekBy(deltaMs: Long) {
+        val p = exoPlayer ?: return
+        val target = (p.currentPosition + deltaMs).coerceIn(0L, p.duration.coerceAtLeast(0L))
+        p.seekTo(target)
+        _state.update { it.copy(positionMs = target) }
+    }
+
+    fun loadCommentsIfNeeded() {
+        val url = _state.value.activeUrl ?: return
+        if (_state.value.commentsLoadedForUrl == url || _state.value.commentsLoading) return
+        scope.launch {
+            _state.update { it.copy(commentsLoading = true) }
+            YouTubeRepository.getComments(url)
+                .onSuccess { list ->
+                    if (_state.value.activeUrl == url) {
+                        _state.update {
+                            it.copy(
+                                comments = list,
+                                commentsLoadedForUrl = url,
+                                commentsLoading = false
+                            )
+                        }
+                    }
+                }
+                .onFailure {
+                    _state.update { it.copy(commentsLoading = false) }
+                }
+        }
+    }
+
+    fun minimize() {
+        _state.update { it.copy(isExpanded = false) }
+    }
+
+    fun expand() {
+        if (_state.value.activeUrl != null) {
+            MusicPlayerController.pause()
+            _state.update { it.copy(isExpanded = true) }
+        }
+    }
+
+    fun close() {
+        loadJob?.cancel()
+        toastJob?.cancel()
+        stopTicker()
+        exoPlayer?.stop()
+        _state.value = VideoPlayerState()
+    }
+
+    private fun playOptionInternal(
+        videoDetail: VideoDetail,
+        option: VideoStreamOption?,
+        subtitle: SubtitleOption?,
+        audioOverride: AudioTrackOption?,
+        preservePosition: Boolean
+    ) {
+        val player = appContext?.let { getOrCreatePlayer(it) } ?: return
+        val resumePos = if (preservePosition) player.currentPosition.coerceAtLeast(0L) else 0L
+        _state.update { it.copy(playerError = null) }
+
+        val effectiveAudioUrl = audioOverride?.url ?: option?.audioUrl
+        val baseSource: MediaSource? = when {
+            videoDetail.isLive && !videoDetail.hlsUrl.isNullOrBlank() -> {
+                HlsMediaSource.Factory(dataSourceFactory)
+                    .createMediaSource(MediaItem.fromUri(videoDetail.hlsUrl))
+            }
+            option != null && !option.isMuxed && !effectiveAudioUrl.isNullOrBlank() -> {
+                val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                    .createMediaSource(MediaItem.fromUri(option.videoUrl))
+                val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                    .createMediaSource(MediaItem.fromUri(effectiveAudioUrl))
+                MergingMediaSource(true, videoSource, audioSource)
+            }
+            option != null -> {
+                ProgressiveMediaSource.Factory(dataSourceFactory)
+                    .createMediaSource(MediaItem.fromUri(option.videoUrl))
+            }
+            !videoDetail.hlsUrl.isNullOrBlank() -> {
+                HlsMediaSource.Factory(dataSourceFactory)
+                    .createMediaSource(MediaItem.fromUri(videoDetail.hlsUrl))
+            }
+            else -> null
+        }
+
+        if (baseSource == null) {
+            _state.update { it.copy(playerError = "Stream video tidak tersedia.") }
+            return
+        }
+
+        val finalSource: MediaSource = if (subtitle != null && !videoDetail.isLive) {
+            val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.url))
+                .setMimeType(subtitle.mimeType)
+                .setLanguage(subtitle.languageTag)
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            val subSource = SingleSampleMediaSource.Factory(dataSourceFactory)
+                .createMediaSource(subConfig, C.TIME_UNSET)
+            MergingMediaSource(baseSource, subSource)
+        } else {
+            baseSource
+        }
+
+        player.setMediaSource(finalSource)
+        player.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+        player.prepare()
+        if (resumePos > 0L) {
+            player.seekTo(resumePos)
+        }
+        player.playWhenReady = true
+    }
+
+    private fun startTicker() {
+        if (tickerJob?.isActive == true) return
+        tickerJob = scope.launch {
+            while (true) {
+                val player = exoPlayer
+                if (player != null) {
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val dur = if (player.duration > 0L) player.duration else _state.value.durationMs
+                    _state.update { it.copy(positionMs = pos, durationMs = dur) }
+
+                    // SponsorBlock auto-skip works seamlessly even in mini-player & background!
+                    val cur = _state.value
+                    if (player.isPlaying && cur.sponsorSegments.isNotEmpty()) {
+                        val hit = cur.sponsorSegments.firstOrNull { seg ->
+                            pos in seg.startMs until (seg.endMs - 400L) &&
+                                seg.startMs !in cur.skippedSegmentStarts
+                        }
+                        if (hit != null) {
+                            _state.update {
+                                it.copy(
+                                    skippedSegmentStarts = it.skippedSegmentStarts + hit.startMs,
+                                    sponsorToastText = "${YouTubeExtrasApi.categoryLabel(hit.category)} dilewati"
+                                )
+                            }
+                            player.seekTo(hit.endMs)
+                            toastJob?.cancel()
+                            toastJob = scope.launch {
+                                delay(2200L)
+                                _state.update { it.copy(sponsorToastText = null) }
+                            }
+                        }
+                    }
+                }
+                delay(450L)
+            }
+        }
+    }
+
+    private fun stopTicker() {
+        tickerJob?.cancel()
+        tickerJob = null
+    }
+}

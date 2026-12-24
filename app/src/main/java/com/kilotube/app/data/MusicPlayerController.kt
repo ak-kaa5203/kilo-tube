@@ -129,6 +129,7 @@ object MusicPlayerController {
         openFullPlayer: Boolean = false
     ) {
         val ctx = appContext ?: return
+        VideoPlayerController.pause()
         val normalizedQueue = queue.ifEmpty { listOf(track) }
         val index = normalizedQueue.indexOfFirst { it.url == track.url }.takeIf { it >= 0 } ?: 0
 

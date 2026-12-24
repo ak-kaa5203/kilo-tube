@@ -69,6 +69,11 @@ Dibangun dari nol menggunakan pendekatan **Agile** (iterasi pendek, fitur utama 
 - [x] Fix **original audio track** (`AudioTrackType.ORIGINAL` prioritas utama dibanding auto-dubbed) + **Audio Track Picker** di player (muncul jika >1 bahasa)
 - [x] Fix **deskripsi, komentar, & bio channel** dari tag HTML mentah (`HtmlCompat.fromHtml`)
 - [x] **Infinite scroll pagination** di semua feed (`Untuk Kamu` via InnerTube `continuationToken`, `Trending`, kategori video, & tab `Musik` via NewPipeExtractor `nextPage`) + dedup & spinner bawah
+
+### Sprint 7 — Custom Loading Animation & Persistent Video Mini-Player
+- [x] `VideoStageLoader` (pulsing halo + equalizer wave bars) & `VideoDetailSkeleton` (shimmer skeleton judul, channel, chips, deskripsi, & related videos)
+- [x] `VideoPlayerController` singleton + `PlayerScreen` sebagai overlay persistent di atas `NavHost` (Home/Musik/Search tidak pernah hancur/refresh saat buka video)
+- [x] `VideoMiniPlayer`: tekan Back/panah bawah mengecilkan video ke mini-player bawah (thumbnail, progress bar, Play/Pause, Close `X`); tap untuk kembali ke frame yang sama secara instan!
 - [ ] *Background playback* dengan `MediaSessionService` + notifikasi kontrol media
 - [ ] *Picture-in-Picture (PiP)* otomatis saat keluar layar player
 - [ ] Gesture player (double-tap seek ±10s, swipe volume/brightness)

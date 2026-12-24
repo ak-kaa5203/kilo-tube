@@ -3,11 +3,10 @@ package com.kilotube.app.ui.screens
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
-import android.net.Uri
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -35,7 +34,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.Comment
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -50,6 +48,7 @@ import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RecordVoiceOver
@@ -70,11 +69,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -91,42 +90,19 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.PlaybackParameters
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.hls.HlsMediaSource
-import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.source.MergingMediaSource
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
-import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.kilotube.app.MainActivity
-import com.kilotube.app.data.AudioTrackOption
 import com.kilotube.app.data.CommentItem
-import com.kilotube.app.data.MusicPlayerController
-import com.kilotube.app.data.OkHttpDownloader
-import com.kilotube.app.data.SponsorSegment
-import com.kilotube.app.data.SubtitleOption
 import com.kilotube.app.data.VideoCardItem
-import com.kilotube.app.data.VideoDetail
-import com.kilotube.app.data.VideoStreamOption
-import com.kilotube.app.data.YouTubeExtrasApi
-import com.kilotube.app.data.YouTubeRepository
+import com.kilotube.app.data.VideoPlayerController
 import com.kilotube.app.data.formatCount
 import com.kilotube.app.ui.components.CompactVideoRow
 import com.kilotube.app.ui.components.LiveChatPanel
+import com.kilotube.app.ui.components.VideoDetailSkeleton
+import com.kilotube.app.ui.components.VideoStageLoader
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 private val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
 
@@ -134,35 +110,20 @@ private val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f
 @kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
-    initialVideoUrl: String,
     activity: MainActivity,
     isInPip: Boolean,
     onOpenChannel: (String) -> Unit,
-    onBack: () -> Unit
+    onMinimize: () -> Unit
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val scope = rememberCoroutineScope()
+    val state by VideoPlayerController.state.collectAsState()
+    val exoPlayer = remember { VideoPlayerController.getOrCreatePlayer(context) }
     val audioManager = remember {
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
 
-    var currentUrl by remember(initialVideoUrl) { mutableStateOf(initialVideoUrl) }
-    var detail by remember { mutableStateOf<VideoDetail?>(null) }
-    var selectedStream by remember { mutableStateOf<VideoStreamOption?>(null) }
-    var selectedAudioTrack by remember { mutableStateOf<AudioTrackOption?>(null) }
-    var selectedSubtitle by remember { mutableStateOf<SubtitleOption?>(null) }
-    var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
-    var backgroundAudioEnabled by remember { mutableStateOf(false) }
-
-    var isLoading by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var playerError by remember { mutableStateOf<String?>(null) }
     var isFullscreen by remember { mutableStateOf(false) }
     var expandDescription by remember { mutableStateOf(false) }
-    var reloadNonce by remember { mutableStateOf(0) }
-
-    // Sheets & panels
     var showQualitySheet by remember { mutableStateOf(false) }
     var showAudioSheet by remember { mutableStateOf(false) }
     var showSubtitleSheet by remember { mutableStateOf(false) }
@@ -170,175 +131,26 @@ fun PlayerScreen(
     var showCommentsSheet by remember { mutableStateOf(false) }
     var showLiveChat by remember { mutableStateOf(false) }
 
-    // Extras (SponsorBlock + RYD + Comments)
-    var sponsorSegments by remember { mutableStateOf<List<SponsorSegment>>(emptyList()) }
-    var skippedSegmentStarts by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    var sponsorToastText by remember { mutableStateOf<String?>(null) }
-    var dislikeCount by remember { mutableStateOf<Long?>(null) }
-    var comments by remember { mutableStateOf<List<CommentItem>>(emptyList()) }
-    var commentsLoading by remember { mutableStateOf(false) }
-    var commentsLoadedForUrl by remember { mutableStateOf<String?>(null) }
-
-    // Gesture feedback overlays
     var seekFeedback by remember { mutableStateOf<String?>(null) }
-    var gestureFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) } // true = brightness, false = volume
+    var gestureFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
     var currentBrightness by remember {
         mutableFloatStateOf(
             activity.window.attributes.screenBrightness.takeIf { it in 0f..1f } ?: 0.5f
         )
     }
-
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
-    val dataSourceFactory = remember {
-        OkHttpDataSource.Factory(OkHttpDownloader.playbackClient)
+    // Reset transient UI state whenever a different video is opened
+    LaunchedEffect(state.activeUrl) {
+        expandDescription = false
+        showLiveChat = false
     }
 
-    val exoPlayer = remember {
-        ExoPlayer.Builder(context)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                    .setUsage(C.USAGE_MEDIA)
-                    .build(),
-                true
-            )
-            .setHandleAudioBecomingNoisy(true)
-            .build()
+    // Enable auto-PiP when user is actively watching a video
+    LaunchedEffect(state.backgroundAudioEnabled, state.detail, state.isExpanded) {
+        activity.pipEnabledForPlayer = state.isExpanded && !state.backgroundAudioEnabled && state.detail != null
     }
 
-    fun playOption(
-        videoDetail: VideoDetail,
-        option: VideoStreamOption?,
-        subtitle: SubtitleOption?,
-        preservePosition: Boolean,
-        audioOverride: AudioTrackOption? = selectedAudioTrack
-    ) {
-        val resumePos = if (preservePosition) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
-        playerError = null
-
-        val effectiveAudioUrl = audioOverride?.url ?: option?.audioUrl
-        val baseSource: MediaSource? = when {
-            videoDetail.isLive && !videoDetail.hlsUrl.isNullOrBlank() -> {
-                HlsMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(videoDetail.hlsUrl))
-            }
-            option != null && !option.isMuxed && !effectiveAudioUrl.isNullOrBlank() -> {
-                val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(option.videoUrl))
-                val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(effectiveAudioUrl))
-                MergingMediaSource(true, videoSource, audioSource)
-            }
-            option != null -> {
-                ProgressiveMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(option.videoUrl))
-            }
-            !videoDetail.hlsUrl.isNullOrBlank() -> {
-                HlsMediaSource.Factory(dataSourceFactory)
-                    .createMediaSource(MediaItem.fromUri(videoDetail.hlsUrl))
-            }
-            else -> null
-        }
-
-        if (baseSource == null) {
-            playerError = "Stream video tidak tersedia."
-            return
-        }
-
-        val finalSource: MediaSource = if (subtitle != null && !videoDetail.isLive) {
-            val subConfig = MediaItem.SubtitleConfiguration.Builder(Uri.parse(subtitle.url))
-                .setMimeType(subtitle.mimeType)
-                .setLanguage(subtitle.languageTag)
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                .build()
-            val subSource = SingleSampleMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(subConfig, C.TIME_UNSET)
-            MergingMediaSource(baseSource, subSource)
-        } else {
-            baseSource
-        }
-
-        exoPlayer.setMediaSource(finalSource)
-        exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
-        exoPlayer.prepare()
-        if (resumePos > 0L) {
-            exoPlayer.seekTo(resumePos)
-        }
-        exoPlayer.playWhenReady = true
-    }
-
-    // Toggle auto-PiP when user is actively watching a video (and not background-audio-only)
-    LaunchedEffect(backgroundAudioEnabled, detail) {
-        activity.pipEnabledForPlayer = !backgroundAudioEnabled && detail != null
-    }
-    DisposableEffect(Unit) {
-        onDispose { activity.pipEnabledForPlayer = false }
-    }
-
-    // Fallback: adaptive -> muxed -> HLS
-    DisposableEffect(exoPlayer, detail, selectedStream, selectedSubtitle) {
-        val listener = object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) {
-                val currentDetail = detail
-                val currentOption = selectedStream
-                if (currentDetail != null) {
-                    if (selectedSubtitle != null) {
-                        // Retry without subtitle if subtitle track caused error
-                        selectedSubtitle = null
-                        playOption(currentDetail, currentOption, null, preservePosition = true)
-                        return
-                    }
-                    if (currentOption != null && !currentOption.isMuxed) {
-                        val muxedFallback = currentDetail.streamOptions.firstOrNull { it.isMuxed }
-                        if (muxedFallback != null) {
-                            selectedStream = muxedFallback
-                            playOption(currentDetail, muxedFallback, null, preservePosition = true)
-                            return
-                        }
-                    }
-                    if (!currentDetail.hlsUrl.isNullOrBlank() && currentOption != null) {
-                        selectedStream = null
-                        val hlsSource = HlsMediaSource.Factory(dataSourceFactory)
-                            .createMediaSource(MediaItem.fromUri(currentDetail.hlsUrl))
-                        exoPlayer.setMediaSource(hlsSource)
-                        exoPlayer.prepare()
-                        exoPlayer.playWhenReady = true
-                        return
-                    }
-                }
-                playerError = error.localizedMessage ?: "Gagal memutar stream"
-            }
-        }
-        exoPlayer.addListener(listener)
-        onDispose { exoPlayer.removeListener(listener) }
-    }
-
-    // Respect Background Audio & PiP on Lifecycle events
-    DisposableEffect(lifecycleOwner, backgroundAudioEnabled) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) {
-                if (!backgroundAudioEnabled && !activity.isInPictureInPictureMode) {
-                    exoPlayer.pause()
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            exoPlayer.release()
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-                .show(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-
-    // Fullscreen orientation & system bars
     LaunchedEffect(isFullscreen) {
         val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
         if (isFullscreen) {
@@ -349,43 +161,28 @@ fun PlayerScreen(
         } else {
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             val lp = activity.window.attributes
-            lp.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             activity.window.attributes = lp
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
-    // SponsorBlock auto-skip loop
-    LaunchedEffect(sponsorSegments, detail?.url) {
-        if (sponsorSegments.isEmpty()) return@LaunchedEffect
-        while (true) {
-            if (exoPlayer.isPlaying) {
-                val pos = exoPlayer.currentPosition
-                val hit = sponsorSegments.firstOrNull { seg ->
-                    pos in seg.startMs until (seg.endMs - 400L) &&
-                        seg.startMs !in skippedSegmentStarts
-                }
-                if (hit != null) {
-                    skippedSegmentStarts = skippedSegmentStarts + hit.startMs
-                    exoPlayer.seekTo(hit.endMs)
-                    sponsorToastText = "${YouTubeExtrasApi.categoryLabel(hit.category)} dilewati"
-                }
-            }
-            delay(500L)
+    DisposableEffect(Unit) {
+        onDispose {
+            activity.pipEnabledForPlayer = false
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            val lp = activity.window.attributes
+            lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            activity.window.attributes = lp
+            WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                .show(WindowInsetsCompat.Type.systemBars())
         }
     }
 
-    // Clear transient pills smoothly
     LaunchedEffect(seekFeedback) {
         if (seekFeedback != null) {
             delay(750L)
             seekFeedback = null
-        }
-    }
-    LaunchedEffect(sponsorToastText) {
-        if (sponsorToastText != null) {
-            delay(2000L)
-            sponsorToastText = null
         }
     }
     LaunchedEffect(gestureFeedback) {
@@ -395,71 +192,12 @@ fun PlayerScreen(
         }
     }
 
-    BackHandler(enabled = isFullscreen || showLiveChat) {
+    // Back always minimizes instead of destroying playback!
+    BackHandler {
         when {
             isFullscreen -> isFullscreen = false
             showLiveChat -> showLiveChat = false
-        }
-    }
-
-    // Load video + SponsorBlock + RYD in parallel
-    LaunchedEffect(currentUrl, reloadNonce) {
-        MusicPlayerController.pause()
-        isLoading = true
-        errorMessage = null
-        playerError = null
-        expandDescription = false
-        showLiveChat = false
-        selectedSubtitle = null
-        sponsorSegments = emptyList()
-        skippedSegmentStarts = emptySet()
-        dislikeCount = null
-        comments = emptyList()
-        commentsLoadedForUrl = null
-        exoPlayer.stop()
-
-        YouTubeRepository.getVideoDetail(currentUrl)
-            .onSuccess { fetched ->
-                detail = fetched
-                val preferred = fetched.streamOptions
-                    .firstOrNull { !it.isMuxed && it.height in 720..1080 }
-                    ?: fetched.streamOptions.firstOrNull { it.height <= 1080 }
-                    ?: fetched.streamOptions.firstOrNull()
-                selectedStream = preferred
-                val defaultAudio = fetched.audioTracks.firstOrNull { it.isOriginal }
-                    ?: fetched.audioTracks.firstOrNull()
-                selectedAudioTrack = defaultAudio
-                isLoading = false
-                playOption(fetched, preferred, null, preservePosition = false, audioOverride = defaultAudio)
-
-                val vid = fetched.videoId
-                if (!vid.isNullOrBlank()) {
-                    launch {
-                        sponsorSegments = YouTubeExtrasApi.fetchSponsorSegments(vid)
-                    }
-                    launch {
-                        dislikeCount = YouTubeExtrasApi.fetchDislikeCount(vid)
-                    }
-                }
-            }
-            .onFailure { err ->
-                errorMessage = err.localizedMessage ?: "Gagal mengambil info video"
-                isLoading = false
-            }
-    }
-
-    fun openComments() {
-        showCommentsSheet = true
-        if (commentsLoadedForUrl != currentUrl && !commentsLoading) {
-            scope.launch {
-                commentsLoading = true
-                YouTubeRepository.getComments(currentUrl)
-                    .onSuccess {
-                        comments = it
-                        commentsLoadedForUrl = currentUrl
-                    }
-                commentsLoading = false
-            }
+            else -> onMinimize()
         }
     }
 
@@ -471,7 +209,7 @@ fun PlayerScreen(
                 if (isFullscreen || isInPip) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()
             )
     ) {
-        // Player Box with Double-Tap Seek & Swipe Brightness/Volume
+        // 16:9 / Fullscreen Player Stage
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -488,10 +226,7 @@ fun PlayerScreen(
                         },
                         onDoubleTap = { offset ->
                             val isRight = offset.x > size.width / 2f
-                            val delta = if (isRight) 10_000L else -10_000L
-                            val target = (exoPlayer.currentPosition + delta)
-                                .coerceIn(0L, exoPlayer.duration.coerceAtLeast(0L))
-                            exoPlayer.seekTo(target)
+                            VideoPlayerController.seekBy(if (isRight) 10_000L else -10_000L)
                             seekFeedback = if (isRight) "+10 dtk" else "-10 dtk"
                         }
                     )
@@ -526,7 +261,7 @@ fun PlayerScreen(
                     PlayerView(ctx).apply {
                         player = exoPlayer
                         useController = !isInPip
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                        setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -541,6 +276,17 @@ fun PlayerScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
+            // Custom animated wave + pulse loader when opening or buffering a video!
+            androidx.compose.animation.AnimatedVisibility(
+                visible = state.isLoading || (state.isBuffering && state.playerError == null),
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                VideoStageLoader(
+                    label = if (state.isLoading) "Menyiapkan video..." else "Buffering..."
+                )
+            }
+
             if (!isInPip) {
                 // Top overlay controls
                 Row(
@@ -553,19 +299,19 @@ fun PlayerScreen(
                 ) {
                     Surface(color = Color(0x88000000), shape = CircleShape) {
                         IconButton(
-                            onClick = { if (isFullscreen) isFullscreen = false else onBack() },
+                            onClick = { if (isFullscreen) isFullscreen = false else onMinimize() },
                             modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Kembali",
+                                imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (isFullscreen) "Keluar layar penuh" else "Perkecil video",
                                 tint = Color.White
                             )
                         }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val currentDetail = detail
+                        val currentDetail = state.detail
                         if (currentDetail != null && !currentDetail.isLive) {
                             if (currentDetail.subtitles.isNotEmpty()) {
                                 Surface(color = Color(0x88000000), shape = CircleShape) {
@@ -574,13 +320,13 @@ fun PlayerScreen(
                                         modifier = Modifier.size(36.dp)
                                     ) {
                                         Icon(
-                                            imageVector = if (selectedSubtitle != null) {
+                                            imageVector = if (state.selectedSubtitle != null) {
                                                 Icons.Rounded.ClosedCaption
                                             } else {
                                                 Icons.Rounded.ClosedCaptionOff
                                             },
                                             contentDescription = "Subtitle",
-                                            tint = if (selectedSubtitle != null) MaterialTheme.colorScheme.primary else Color.White,
+                                            tint = if (state.selectedSubtitle != null) MaterialTheme.colorScheme.primary else Color.White,
                                             modifier = Modifier.size(19.dp)
                                         )
                                     }
@@ -599,7 +345,7 @@ fun PlayerScreen(
                                     Icon(Icons.Rounded.Speed, null, tint = Color.White, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text(
-                                        text = "${playbackSpeed}x",
+                                        text = "${state.playbackSpeed}x",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White
                                     )
@@ -620,7 +366,7 @@ fun PlayerScreen(
                                     Icon(Icons.Rounded.HighQuality, null, tint = Color.White, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text(
-                                        text = selectedStream?.label ?: "Auto",
+                                        text = state.selectedStream?.label ?: "Auto",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White
                                     )
@@ -658,17 +404,14 @@ fun PlayerScreen(
                     }
                 }
 
-                // Double-tap seek feedback badge
+                // Double-tap seek feedback
                 androidx.compose.animation.AnimatedVisibility(
                     visible = seekFeedback != null,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.align(Alignment.Center)
                 ) {
-                    Surface(
-                        color = Color(0xCC000000),
-                        shape = RoundedCornerShape(24.dp)
-                    ) {
+                    Surface(color = Color(0xCC000000), shape = RoundedCornerShape(24.dp)) {
                         Row(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -683,16 +426,12 @@ fun PlayerScreen(
                                 tint = Color.White
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = seekFeedback.orEmpty(),
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Text(seekFeedback.orEmpty(), color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
 
-                // Gesture feedback pill (Brightness / Volume)
+                // Brightness / Volume gesture pill
                 androidx.compose.animation.AnimatedVisibility(
                     visible = gestureFeedback != null,
                     enter = fadeIn(),
@@ -703,10 +442,7 @@ fun PlayerScreen(
                 ) {
                     val info = gestureFeedback
                     if (info != null) {
-                        Surface(
-                            color = Color(0xCC000000),
-                            shape = RoundedCornerShape(20.dp)
-                        ) {
+                        Surface(color = Color(0xCC000000), shape = RoundedCornerShape(20.dp)) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -726,19 +462,16 @@ fun PlayerScreen(
 
                 // SponsorBlock toast pill
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = sponsorToastText != null,
+                    visible = state.sponsorToastText != null,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 14.dp)
                 ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = RoundedCornerShape(20.dp)
-                    ) {
+                    Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(20.dp)) {
                         Text(
-                            text = sponsorToastText.orEmpty(),
+                            text = state.sponsorToastText.orEmpty(),
                             color = MaterialTheme.colorScheme.onPrimary,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
@@ -746,35 +479,26 @@ fun PlayerScreen(
                         )
                     }
                 }
-            }
 
-            if (isLoading) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0x99000000)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(color = Color.White)
-                }
-            } else if (playerError != null && !isInPip) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xCC000000))
-                        .padding(16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = playerError.orEmpty(),
-                            color = Color.White,
-                            style = MaterialTheme.typography.bodySmall,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Button(onClick = { reloadNonce++ }) {
-                            Text("Muat ulang")
+                if (state.playerError != null && !state.isLoading) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xCC000000))
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = state.playerError.orEmpty(),
+                                color = Color.White,
+                                style = MaterialTheme.typography.bodySmall,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(onClick = { VideoPlayerController.reloadCurrent() }) {
+                                Text("Muat ulang")
+                            }
                         }
                     }
                 }
@@ -782,9 +506,9 @@ fun PlayerScreen(
         }
 
         if (!isFullscreen && !isInPip) {
-            if (showLiveChat && detail?.videoId != null) {
+            if (showLiveChat && state.detail?.videoId != null) {
                 LiveChatPanel(
-                    videoId = detail!!.videoId!!,
+                    videoId = state.detail!!.videoId!!,
                     onClose = { showLiveChat = false },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -792,19 +516,11 @@ fun PlayerScreen(
                 )
             } else {
                 when {
-                    isLoading -> {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "Mengambil info video...",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    state.isLoading -> {
+                        VideoDetailSkeleton(modifier = Modifier.fillMaxSize())
                     }
 
-                    errorMessage != null -> {
+                    state.errorMessage != null -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -819,21 +535,21 @@ fun PlayerScreen(
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = errorMessage.orEmpty(),
+                                    text = state.errorMessage.orEmpty(),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
                                 )
                                 Spacer(modifier = Modifier.height(14.dp))
-                                Button(onClick = { reloadNonce++ }) {
+                                Button(onClick = { VideoPlayerController.reloadCurrent() }) {
                                     Text("Coba lagi")
                                 }
                             }
                         }
                     }
 
-                    detail != null -> {
-                        val info = detail!!
+                    state.detail != null -> {
+                        val info = state.detail!!
                         LazyColumn(
                             contentPadding = PaddingValues(bottom = 24.dp),
                             modifier = Modifier.fillMaxSize()
@@ -850,8 +566,10 @@ fun PlayerScreen(
                                     val stats = buildList {
                                         if (info.viewCount >= 0) add("${formatCount(info.viewCount)} views")
                                         if (!info.uploadDate.isNullOrBlank()) add(info.uploadDate)
-                                        selectedStream?.let { add(it.label) }
-                                        if (sponsorSegments.isNotEmpty()) add("SponsorBlock (${sponsorSegments.size})")
+                                        state.selectedStream?.let { add(it.label) }
+                                        if (state.sponsorSegments.isNotEmpty()) {
+                                            add("SponsorBlock (${state.sponsorSegments.size})")
+                                        }
                                     }.joinToString(" • ")
                                     Text(
                                         text = stats,
@@ -861,13 +579,16 @@ fun PlayerScreen(
 
                                     Spacer(modifier = Modifier.height(12.dp))
 
-                                    // Channel row (clickable -> ChannelScreen)
+                                    // Channel row
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
                                             .clickable(enabled = !info.uploaderUrl.isNullOrBlank()) {
-                                                info.uploaderUrl?.let(onOpenChannel)
+                                                info.uploaderUrl?.let { url ->
+                                                    onMinimize()
+                                                    onOpenChannel(url)
+                                                }
                                             }
                                             .padding(vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -917,8 +638,7 @@ fun PlayerScreen(
                                             }
                                         }
 
-                                        // Like + Return YouTube Dislike pill
-                                        if (info.likeCount >= 0 || dislikeCount != null) {
+                                        if (info.likeCount >= 0 || state.dislikeCount != null) {
                                             Surface(
                                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                                 shape = RoundedCornerShape(20.dp)
@@ -935,7 +655,7 @@ fun PlayerScreen(
                                                             Text(formatCount(info.likeCount), style = MaterialTheme.typography.labelMedium)
                                                         }
                                                     }
-                                                    val dis = dislikeCount
+                                                    val dis = state.dislikeCount
                                                     if (dis != null) {
                                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                                             Icon(Icons.Rounded.ThumbDown, "Dislike", modifier = Modifier.size(15.dp))
@@ -950,7 +670,6 @@ fun PlayerScreen(
 
                                     Spacer(modifier = Modifier.height(10.dp))
 
-                                    // Quick action chips row
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         if (info.isLive && !info.videoId.isNullOrBlank()) {
                                             item {
@@ -967,7 +686,10 @@ fun PlayerScreen(
                                         item {
                                             FilterChip(
                                                 selected = false,
-                                                onClick = { openComments() },
+                                                onClick = {
+                                                    showCommentsSheet = true
+                                                    VideoPlayerController.loadCommentsIfNeeded()
+                                                },
                                                 leadingIcon = {
                                                     Icon(Icons.AutoMirrored.Rounded.Comment, null, modifier = Modifier.size(16.dp))
                                                 },
@@ -982,14 +704,14 @@ fun PlayerScreen(
                                                     leadingIcon = {
                                                         Icon(Icons.Rounded.RecordVoiceOver, null, modifier = Modifier.size(16.dp))
                                                     },
-                                                    label = { Text(selectedAudioTrack?.label ?: "Audio") }
+                                                    label = { Text(state.selectedAudioTrack?.label ?: "Audio") }
                                                 )
                                             }
                                         }
                                         item {
                                             FilterChip(
-                                                selected = backgroundAudioEnabled,
-                                                onClick = { backgroundAudioEnabled = !backgroundAudioEnabled },
+                                                selected = state.backgroundAudioEnabled,
+                                                onClick = { VideoPlayerController.toggleBackgroundAudio() },
                                                 leadingIcon = {
                                                     Icon(Icons.Rounded.Headphones, null, modifier = Modifier.size(16.dp))
                                                 },
@@ -1053,7 +775,7 @@ fun PlayerScreen(
                             items(info.relatedVideos, key = { it.url }) { related: VideoCardItem ->
                                 CompactVideoRow(
                                     item = related,
-                                    onClick = { currentUrl = related.url }
+                                    onClick = { VideoPlayerController.openVideo(related.url, related) }
                                 )
                             }
                         }
@@ -1064,7 +786,7 @@ fun PlayerScreen(
     }
 
     // Quality Sheet
-    if (showQualitySheet && detail != null) {
+    if (showQualitySheet && state.detail != null) {
         ModalBottomSheet(onDismissRequest = { showQualitySheet = false }) {
             Column(modifier = Modifier.padding(bottom = 24.dp)) {
                 Text(
@@ -1073,15 +795,14 @@ fun PlayerScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
-                detail!!.streamOptions.forEach { option ->
-                    val isSelected = option == selectedStream
+                state.detail!!.streamOptions.forEach { option ->
+                    val isSelected = option == state.selectedStream
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                selectedStream = option
                                 showQualitySheet = false
-                                playOption(detail!!, option, selectedSubtitle, preservePosition = true)
+                                VideoPlayerController.selectStream(option)
                             }
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1108,8 +829,8 @@ fun PlayerScreen(
         }
     }
 
-    // Audio Track Sheet (Original vs Dubbing)
-    if (showAudioSheet && detail != null) {
+    // Audio Track Sheet
+    if (showAudioSheet && state.detail != null) {
         ModalBottomSheet(onDismissRequest = { showAudioSheet = false }) {
             Column(modifier = Modifier.padding(bottom = 24.dp)) {
                 Text(
@@ -1118,21 +839,14 @@ fun PlayerScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
-                detail!!.audioTracks.forEach { track ->
-                    val isSelected = track.id == selectedAudioTrack?.id
+                state.detail!!.audioTracks.forEach { track ->
+                    val isSelected = track.id == state.selectedAudioTrack?.id
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                selectedAudioTrack = track
                                 showAudioSheet = false
-                                playOption(
-                                    detail!!,
-                                    selectedStream,
-                                    selectedSubtitle,
-                                    preservePosition = true,
-                                    audioOverride = track
-                                )
+                                VideoPlayerController.selectAudioTrack(track)
                             }
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1153,7 +867,7 @@ fun PlayerScreen(
     }
 
     // Subtitle / CC Sheet
-    if (showSubtitleSheet && detail != null) {
+    if (showSubtitleSheet && state.detail != null) {
         ModalBottomSheet(onDismissRequest = { showSubtitleSheet = false }) {
             Column(modifier = Modifier.padding(bottom = 24.dp)) {
                 Text(
@@ -1166,28 +880,26 @@ fun PlayerScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
-                            selectedSubtitle = null
                             showSubtitleSheet = false
-                            playOption(detail!!, selectedStream, null, preservePosition = true)
+                            VideoPlayerController.selectSubtitle(null)
                         }
                         .padding(horizontal = 20.dp, vertical = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("Nonaktif", style = MaterialTheme.typography.bodyLarge)
-                    if (selectedSubtitle == null) {
+                    if (state.selectedSubtitle == null) {
                         Icon(Icons.Rounded.Check, "Aktif", tint = MaterialTheme.colorScheme.primary)
                     }
                 }
                 LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                    items(detail!!.subtitles) { sub ->
-                        val isSelected = sub == selectedSubtitle
+                    items(state.detail!!.subtitles) { sub ->
+                        val isSelected = sub == state.selectedSubtitle
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    selectedSubtitle = sub
                                     showSubtitleSheet = false
-                                    playOption(detail!!, selectedStream, sub, preservePosition = true)
+                                    VideoPlayerController.selectSubtitle(sub)
                                 }
                                 .padding(horizontal = 20.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1219,14 +931,13 @@ fun PlayerScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
                 PLAYBACK_SPEEDS.forEach { speed ->
-                    val isSelected = speed == playbackSpeed
+                    val isSelected = speed == state.playbackSpeed
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                playbackSpeed = speed
-                                exoPlayer.playbackParameters = PlaybackParameters(speed)
                                 showSpeedSheet = false
+                                VideoPlayerController.setPlaybackSpeed(speed)
                             }
                             .padding(horizontal = 20.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -1254,7 +965,7 @@ fun PlayerScreen(
                     .padding(bottom = 24.dp)
             ) {
                 Text(
-                    text = "Komentar (${comments.size})",
+                    text = "Komentar (${state.comments.size})",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
@@ -1262,7 +973,7 @@ fun PlayerScreen(
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
 
                 when {
-                    commentsLoading -> {
+                    state.commentsLoading -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1272,7 +983,7 @@ fun PlayerScreen(
                             CircularProgressIndicator()
                         }
                     }
-                    comments.isEmpty() -> {
+                    state.comments.isEmpty() -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1290,12 +1001,13 @@ fun PlayerScreen(
                             contentPadding = PaddingValues(vertical = 8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            items(comments, key = { it.id }) { comment ->
+                            items(state.comments, key = { it.id }) { comment ->
                                 CommentRow(
                                     comment = comment,
                                     onAuthorClick = {
                                         comment.authorUrl?.let { url ->
                                             showCommentsSheet = false
+                                            onMinimize()
                                             onOpenChannel(url)
                                         }
                                     }
