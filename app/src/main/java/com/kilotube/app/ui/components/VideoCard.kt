@@ -36,6 +36,7 @@ import com.kilotube.app.data.formatDuration
 fun VideoCard(
     item: VideoCardItem,
     onClick: () -> Unit,
+    onChannelClick: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -111,7 +112,13 @@ fun VideoCard(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .let { mod ->
+                        val url = item.uploaderUrl
+                        if (onChannelClick != null && !url.isNullOrBlank()) {
+                            mod.clickable { onChannelClick(url) }
+                        } else mod
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 if (!item.uploaderAvatarUrl.isNullOrBlank()) {

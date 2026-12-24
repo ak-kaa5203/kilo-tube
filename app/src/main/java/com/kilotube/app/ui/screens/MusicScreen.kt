@@ -75,6 +75,7 @@ import com.kilotube.app.data.SessionManager
 import com.kilotube.app.data.YouTubeMusicRepository
 import com.kilotube.app.data.formatBytes
 import com.kilotube.app.data.formatDuration
+import com.kilotube.app.ui.components.ModePillSwitcher
 import kotlinx.coroutines.launch
 
 private const val MOOD_OFFLINE = "Tersimpan"
@@ -93,6 +94,7 @@ private val MUSIC_MOODS = listOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MusicScreen(
+    onSwitchToVideo: () -> Unit,
     onOpenLogin: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -143,28 +145,11 @@ fun MusicScreen(
                     containerColor = MaterialTheme.colorScheme.background
                 ),
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = CircleShape,
-                            modifier = Modifier.size(30.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MusicNote,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "KiloMusic",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    ModePillSwitcher(
+                        isMusicSelected = true,
+                        onSelectVideo = onSwitchToVideo,
+                        onSelectMusic = {}
+                    )
                 },
                 actions = {
                     if (session.isLoggedIn) {

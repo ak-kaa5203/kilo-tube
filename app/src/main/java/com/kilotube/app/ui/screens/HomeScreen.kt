@@ -65,6 +65,7 @@ import com.kilotube.app.data.InnerTubeClient
 import com.kilotube.app.data.SessionManager
 import com.kilotube.app.data.VideoCardItem
 import com.kilotube.app.data.YouTubeRepository
+import com.kilotube.app.ui.components.ModePillSwitcher
 import com.kilotube.app.ui.components.VideoCard
 import kotlinx.coroutines.launch
 
@@ -86,8 +87,10 @@ private val LOGGED_IN_CATEGORIES = listOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
+    onSwitchToMusic: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenLogin: () -> Unit,
+    onOpenChannel: (String) -> Unit,
     onVideoClick: (VideoCardItem) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -162,28 +165,11 @@ fun HomeScreen(
                     containerColor = MaterialTheme.colorScheme.background
                 ),
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary,
-                            shape = RoundedCornerShape(9.dp),
-                            modifier = Modifier.size(30.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "KiloTube",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    ModePillSwitcher(
+                        isMusicSelected = false,
+                        onSelectVideo = {},
+                        onSelectMusic = onSwitchToMusic
+                    )
                 },
                 actions = {
                     IconButton(onClick = { loadCategory(selectedCategory) }) {
@@ -319,7 +305,8 @@ fun HomeScreen(
                         items(videos, key = { it.url }) { item ->
                             VideoCard(
                                 item = item,
-                                onClick = { onVideoClick(item) }
+                                onClick = { onVideoClick(item) },
+                                onChannelClick = onOpenChannel
                             )
                         }
                     }

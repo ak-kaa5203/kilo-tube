@@ -13,13 +13,13 @@ A clean, lightweight, ad-free Android YouTube client built from scratch using **
 - **Video / Audio Playback:** AndroidX Media3 ExoPlayer (`1.8.0`) — adaptive video+audio merge (`MergingMediaSource`) with automatic muxed fallback
 - **Build:** AGP `8.13.2`, Kotlin `2.5.0`, Gradle `8.14.x`, `compileSdk 36`, `minSdk 26`
 
-## Current Status — Sprint 4 (Unified YouTube + YouTube Music + Offline Downloads)
+## Current Status — Sprint 5 (Full YouTube + YouTube Music + Offline Downloads)
+- [x] **Clean Top Pill Switcher** (`Video` | `Musik`) — no bulky bottom navigation bar; floating mini-player appears only when music is playing
 - [x] **Home / Trending & Personalized Feed** (`Untuk Kamu` when signed in via `InnerTubeClient`) with category chips (`Trending`, `Musik`, `Gaming`, `Tech`, `Podcast`)
 - [x] **Google WebView Login & Logout** with local **Android Keystore AES-256-GCM** encrypted session storage
-- [x] **Integrated YouTube Music (`KiloMusic` tab)** — `music.youtube.com` song search, mood chips, **audio-only** streaming, persistent **Mini-Player**, **Full Music Player** with blurred artwork, **Better Lyrics** word-by-word TTML karaoke (with automatic **LRCLIB** fallback & tap-to-seek), queue sheet, shuffle/repeat, and **`MediaSessionService` background playback** (lockscreen/notification controls)
-- [x] **Spotify-Style Opt-In Offline Downloads** — download selected songs (4 MB chunked anti-throttle download) including cover art & **offline Better Lyrics / LRCLIB**, **`Tersimpan (N)`** offline library filter with total MB tracker, instant **0 KB airplane-mode playback**, single-track delete, and clear-all dialog
-- [x] **YouTube Search** with quick suggestion chips
-- [x] **Media3 Video Player** with adaptive HD video + audio merging, automatic muxed/HLS fallback, quality picker (`ModalBottomSheet`), fullscreen landscape toggle, channel details, expandable description, and related videos
+- [x] **Integrated YouTube Music (`KiloMusic`)** — `music.youtube.com` song search, mood chips, **audio-only** streaming, persistent **Mini-Player**, **Full Music Player** with blurred artwork, **Better Lyrics** word-by-word TTML karaoke (with automatic **LRCLIB** fallback & tap-to-seek), queue sheet, shuffle/repeat, and **`MediaSessionService` background playback**
+- [x] **Spotify-Style Opt-In Offline Downloads** — 4 MB chunked download saving audio, cover art & **offline Better Lyrics / LRCLIB**, **`Tersimpan (N)`** filter with total MB tracker, instant **0 KB airplane-mode playback**, delete single / clear all
+- [x] **Full-Featured Video Player** — adaptive HD video + audio merge, automatic muxed/HLS fallback, quality picker, **Subtitle/CC picker**, **playback speed (`0.5x–2.0x`)**, **double-tap ±10s seek**, **fullscreen swipe brightness & volume**, **auto Picture-in-Picture (PiP)**, **`BG Audio` toggle**, **SponsorBlock auto-skip**, **Return YouTube Dislike**, **Live Chat** (session-synced WebView), **Comments sheet**, **Channel pages**, and **Deep Links / Share Intent** (`youtube.com`, `youtu.be`, `shorts`, `music.youtube.com`)
 
 See [`PROJECT_NOTES.md`](PROJECT_NOTES.md) for the full Agile sprint backlog (Sprint 2: background play / `MediaSessionService` / PiP / gestures, Sprint 3: Room DB local history & subscriptions, Sprint 4: SponsorBlock / RYD / DeArrow / LRCLIB).
 

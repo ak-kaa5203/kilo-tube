@@ -57,7 +57,11 @@ Dibangun dari nol menggunakan pendekatan **Agile** (iterasi pendek, fitur utama 
 - [x] Tombol Download/Hapus di tiap baris lagu & Full Player + label **`Offline • 0 KB kuota`**
 - [x] Chip **`Tersimpan (N)`** di tab `Musik` dengan total MB terpakai, hapus satuan, & dialog hapus semua
 
-### Sprint 5 — Pengalaman Pemakaian Harian
+### Sprint 5 — Full YouTube Polish + Top Pill Navigation
+- [x] Hapus bottom nav bar → ganti **`ModePillSwitcher`** (`Video` | `Musik`) compact di `TopAppBar`
+- [x] **Paket A (Player):** Subtitle / CC (`SingleSampleMediaSource` + picker bahasa), Playback Speed (`0.5x–2.0x`), Double-tap seek ±10s, Fullscreen swipe Brightness/Volume (auto-reset), Auto-PiP & tombol PiP, toggle **`BG Audio`**
+- [x] **Paket B (Sosial & Jelajah):** **Live Chat** di livestream (ikut sesi login Google), **Komentar** (pinned, hearted, badge creator, reply count), **Halaman Channel** (banner, avatar, verified, sub count, deskripsi, video terbaru)
+- [x] **Paket C (Integrasi):** **SponsorBlock** auto-skip + toast, **Return YouTube Dislike**, & **Deep Link / Share Intent** (`youtube.com`, `youtu.be`, `music.youtube.com`, `shorts`)
 - [ ] *Background playback* dengan `MediaSessionService` + notifikasi kontrol media
 - [ ] *Picture-in-Picture (PiP)* otomatis saat keluar layar player
 - [ ] Gesture player (double-tap seek ±10s, swipe volume/brightness)

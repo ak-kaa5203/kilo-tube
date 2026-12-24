@@ -1,25 +1,93 @@
 package com.kilotube.app
 
+import android.app.PictureInPictureParams
+import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import com.kilotube.app.data.YouTubeExtrasApi
 import com.kilotube.app.ui.navigation.KiloTubeNavHost
 import com.kilotube.app.ui.theme.KiloTubeTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class MainActivity : ComponentActivity() {
+
+    private val _pendingVideoUrl = MutableStateFlow<String?>(null)
+    val pendingVideoUrl: StateFlow<String?> = _pendingVideoUrl.asStateFlow()
+
+    private val _isInPip = MutableStateFlow(false)
+    val isInPip: StateFlow<Boolean> = _isInPip.asStateFlow()
+
+    @Volatile
+    var pipEnabledForPlayer: Boolean = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIncomingIntent(intent)
         enableEdgeToEdge()
         setContent {
             KiloTubeTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    KiloTubeNavHost()
+                    KiloTubeNavHost(activity = this)
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    fun consumePendingVideoUrl() {
+        _pendingVideoUrl.value = null
+    }
+
+    fun enterVideoPip() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
+            }
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (pipEnabledForPlayer) {
+            enterVideoPip()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        _isInPip.value = isInPictureInPictureMode
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val candidateText = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.dataString
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)
+            else -> null
+        }
+        val watchUrl = YouTubeExtrasApi.extractWatchUrlFromSharedText(candidateText)
+        if (watchUrl != null) {
+            _pendingVideoUrl.value = watchUrl
         }
     }
 }
