@@ -42,6 +42,7 @@ data class VideoPlayerState(
     val isLoading: Boolean = false,
     val isBuffering: Boolean = false,
     val isPlaying: Boolean = false,
+    val isEnded: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val errorMessage: String? = null,
@@ -120,14 +121,42 @@ object VideoPlayerController {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    hasAutoRetriedForCurrent = false
-                }
-                _state.update {
-                    it.copy(
-                        isBuffering = playbackState == Player.STATE_BUFFERING,
-                        durationMs = if (player.duration > 0L) player.duration else it.durationMs
-                    )
+                when (playbackState) {
+                    Player.STATE_READY -> {
+                        hasAutoRetriedForCurrent = false
+                        _state.update {
+                            it.copy(
+                                isBuffering = false,
+                                isEnded = false,
+                                durationMs = if (player.duration > 0L) player.duration else it.durationMs
+                            )
+                        }
+                    }
+                    Player.STATE_ENDED -> {
+                        stopTicker()
+                        android.util.Log.i(
+                            "KiloTubePlayer",
+                            "STATE_ENDED url=${_state.value.activeUrl} pos=${player.currentPosition} dur=${player.duration}"
+                        )
+                        _state.update {
+                            val finalDuration = if (player.duration > 0L) player.duration else it.durationMs
+                            it.copy(
+                                isBuffering = false,
+                                isPlaying = false,
+                                isEnded = true,
+                                durationMs = finalDuration,
+                                positionMs = finalDuration.coerceAtLeast(player.currentPosition.coerceAtLeast(0L))
+                            )
+                        }
+                    }
+                    else -> {
+                        _state.update {
+                            it.copy(
+                                isBuffering = playbackState == Player.STATE_BUFFERING,
+                                durationMs = if (player.duration > 0L) player.duration else it.durationMs
+                            )
+                        }
+                    }
                 }
             }
 
@@ -135,6 +164,10 @@ object VideoPlayerController {
                 val cur = _state.value
                 val d = cur.detail
                 val resumeAt = player.currentPosition.coerceAtLeast(cur.positionMs)
+                android.util.Log.w(
+                    "KiloTubePlayer",
+                    "onPlayerError code=${error.errorCodeName} pos=$resumeAt msg=${error.message}"
+                )
 
                 if (d != null) {
                     // 1. Retry without subtitle if subtitle track caused failure
@@ -358,7 +391,15 @@ object VideoPlayerController {
 
     fun togglePlayPause() {
         val p = exoPlayer ?: return
-        if (p.isPlaying) p.pause() else p.play()
+        when {
+            p.isPlaying -> p.pause()
+            p.playbackState == Player.STATE_ENDED -> {
+                _state.update { it.copy(isEnded = false, positionMs = 0L) }
+                p.seekTo(0L)
+                p.play()
+            }
+            else -> p.play()
+        }
     }
 
     fun pause() {
@@ -428,7 +469,7 @@ object VideoPlayerController {
             preservePosition -> player.currentPosition.coerceAtLeast(0L)
             else -> 0L
         }
-        _state.update { it.copy(playerError = null) }
+        _state.update { it.copy(playerError = null, isEnded = false) }
 
         val effectiveAudioUrl = audioOverride?.url ?: option?.audioUrl
         val baseSource: MediaSource? = when {

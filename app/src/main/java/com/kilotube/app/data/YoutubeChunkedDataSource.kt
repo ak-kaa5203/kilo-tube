@@ -6,6 +6,7 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import java.io.IOException
@@ -40,7 +41,8 @@ class YoutubeChunkedDataSource(
         originalSpec = dataSpec
         currentUri = dataSpec.uri
         val path = dataSpec.uri.path.orEmpty()
-        isVideoPlayback = path.startsWith("/videoplayback")
+        // Only chunk query-param progressive VOD streams ("/videoplayback?..."), NOT HLS path segments ("/videoplayback/id/...")
+        isVideoPlayback = path == "/videoplayback"
 
         // Non-videoplayback requests (HLS live manifests/segments, local files, etc.) pass straight through
         if (!isVideoPlayback) {
@@ -80,7 +82,19 @@ class YoutubeChunkedDataSource(
                 safeCloseDelegate()
                 val opened = openNextChunk()
                 if (!opened) return C.RESULT_END_OF_INPUT
-                return delegate.read(buffer, offset, length)
+                val nextRead = delegate.read(buffer, offset, length)
+                if (nextRead > 0) {
+                    nextChunkStart += nextRead
+                    if (bytesRemainingInStream != C.LENGTH_UNSET.toLong()) {
+                        bytesRemainingInStream = (bytesRemainingInStream - nextRead).coerceAtLeast(0L)
+                    }
+                    if (bytesRemainingInChunk != C.LENGTH_UNSET.toLong()) {
+                        bytesRemainingInChunk = (bytesRemainingInChunk - nextRead).coerceAtLeast(0L)
+                    }
+                } else if (nextRead == C.RESULT_END_OF_INPUT) {
+                    bytesRemainingInStream = 0L
+                }
+                return nextRead
             }
             return C.RESULT_END_OF_INPUT
         }
@@ -131,11 +145,29 @@ class YoutubeChunkedDataSource(
                 val openedLen = delegate.open(chunkSpec)
                 chunkOpened = true
                 bytesRemainingInChunk = openedLen
+
+                // If total stream length was unknown (no `clen`), learn it from Content-Range when available
+                if (bytesRemainingInStream == C.LENGTH_UNSET.toLong()) {
+                    parseTotalLengthFromContentRange()?.let { parsedTotal ->
+                        totalLength = parsedTotal
+                        bytesRemainingInStream = (parsedTotal - nextChunkStart).coerceAtLeast(0L)
+                    }
+                }
+
                 if (openedLen == 0L) {
                     bytesRemainingInStream = 0L
                     return false
                 }
                 return true
+            } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                lastError = e
+                safeCloseDelegate()
+                // Treat HTTP 416 only after reading past the initial offset as clean EOF
+                if (e.responseCode == 416 && nextChunkStart > base.position) {
+                    bytesRemainingInStream = 0L
+                    return false
+                }
+                if (attempt == 1) throw e
             } catch (e: IOException) {
                 lastError = e
                 safeCloseDelegate()
@@ -143,6 +175,16 @@ class YoutubeChunkedDataSource(
             }
         }
         throw lastError ?: IOException("Failed to open videoplayback chunk")
+    }
+
+    private fun parseTotalLengthFromContentRange(): Long? {
+        val header = delegate.responseHeaders.entries
+            .firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+            ?.value
+            ?.firstOrNull()
+            ?: return null
+        val totalPart = header.substringAfter('/', missingDelimiterValue = "").trim()
+        return totalPart.takeIf { it.isNotEmpty() && it != "*" }?.toLongOrNull()
     }
 
     private fun safeCloseDelegate() {

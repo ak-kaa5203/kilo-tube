@@ -78,7 +78,8 @@ class OkHttpDownloader private constructor(
             val original = chain.request()
             val url = original.url
 
-            if (!url.encodedPath.startsWith("/videoplayback")) {
+            // Only rewrite query-param progressive VOD URLs ("/videoplayback?..."), NOT HLS path segments ("/videoplayback/id/...")
+            if (url.encodedPath != "/videoplayback") {
                 return@Interceptor chain.proceed(original)
             }
 
