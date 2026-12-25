@@ -56,6 +56,8 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
@@ -67,6 +69,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -102,6 +105,7 @@ import com.kilotube.app.MainActivity
 import com.kilotube.app.data.CommentItem
 import com.kilotube.app.data.VideoCardItem
 import com.kilotube.app.data.VideoPlayerController
+import com.kilotube.app.data.YouTubeExtrasApi
 import com.kilotube.app.data.formatCount
 import com.kilotube.app.ui.components.CompactVideoRow
 import com.kilotube.app.ui.components.LiveChatPanel
@@ -146,15 +150,8 @@ fun PlayerScreen(
     }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
-    // Keep screen awake ONLY while actively watching/buffering!
+    // Keep-screen-on is enforced at the MainActivity window level whenever KiloTube is open.
     val shouldKeepAwake = state.isExpanded && (state.isPlaying || state.isBuffering || state.isLoading)
-    LaunchedEffect(shouldKeepAwake) {
-        if (shouldKeepAwake) {
-            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        } else {
-            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        }
-    }
 
     LaunchedEffect(state.activeUrl) {
         expandDescription = false
@@ -184,7 +181,6 @@ fun PlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             activity.pipEnabledForPlayer = false
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             val lp = activity.window.attributes
@@ -275,7 +271,7 @@ fun PlayerScreen(
                 factory = { ctx ->
                     PlayerView(ctx).apply {
                         player = exoPlayer
-                        useController = !isInPip
+                        useController = !isInPip && state.errorMessage == null && !state.isLoading
                         keepScreenOn = shouldKeepAwake
                         controllerShowTimeoutMs = 3000
                         setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
@@ -292,16 +288,48 @@ fun PlayerScreen(
                     }
                 },
                 update = { pv ->
-                    pv.useController = !isInPip
+                    val allowControls = !isInPip && state.errorMessage == null && !state.isLoading
+                    pv.useController = allowControls
                     pv.keepScreenOn = shouldKeepAwake
-                    if (isInPip) pv.hideController()
+                    if (!allowControls) pv.hideController()
                 },
                 modifier = Modifier.fillMaxSize()
             )
 
+            // Opaque stage cover prevents stale frames from a previous video bleeding through
+            if (state.errorMessage != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0B0B0D)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (state.isWaitingRoom) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "WAITING ROOM",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
             // Custom animated halo + equalizer wave loader
             androidx.compose.animation.AnimatedVisibility(
-                visible = state.isLoading || (state.isBuffering && state.playerError == null),
+                visible = state.isLoading || (state.isBuffering && state.playerError == null && state.errorMessage == null),
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
@@ -312,7 +340,7 @@ fun PlayerScreen(
 
             // Auto-hiding clean top scrim + compact controls synced with PlayerView!
             androidx.compose.animation.AnimatedVisibility(
-                visible = !isInPip && (controllerVisible || state.isLoading || state.playerError != null),
+                visible = !isInPip && (controllerVisible || state.isLoading || state.playerError != null || state.errorMessage != null),
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.TopCenter)
@@ -532,10 +560,11 @@ fun PlayerScreen(
         }
 
         // Sleek Modern Metadata & Related Content
+        val activeVideoId = state.detail?.videoId ?: state.activeUrl?.let { YouTubeExtrasApi.extractVideoId(it) }
         if (!isFullscreen && !isInPip) {
-            if (showLiveChat && state.detail?.videoId != null) {
+            if (showLiveChat && !activeVideoId.isNullOrBlank()) {
                 LiveChatPanel(
-                    videoId = state.detail!!.videoId!!,
+                    videoId = activeVideoId,
                     onClose = { showLiveChat = false },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -545,6 +574,61 @@ fun PlayerScreen(
                 when {
                     state.isLoading -> {
                         VideoDetailSkeleton(modifier = Modifier.fillMaxSize())
+                    }
+
+                    state.isWaitingRoom -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(40.dp)
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "Live belum dimulai",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = state.waitingRoomMessage
+                                        ?: "Live streaming ini masih di waiting room.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(18.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    if (!activeVideoId.isNullOrBlank()) {
+                                        Button(onClick = { showLiveChat = true }) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.Chat,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Live Chat")
+                                        }
+                                    }
+                                    OutlinedButton(onClick = { VideoPlayerController.reloadCurrent() }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Cek lagi")
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     state.errorMessage != null -> {

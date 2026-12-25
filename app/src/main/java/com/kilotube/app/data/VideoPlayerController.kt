@@ -46,6 +46,8 @@ data class VideoPlayerState(
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
     val errorMessage: String? = null,
+    val isWaitingRoom: Boolean = false,
+    val waitingRoomMessage: String? = null,
     val playerError: String? = null,
     val sponsorSegments: List<SponsorSegment> = emptyList(),
     val skippedSegmentStarts: Set<Long> = emptySet(),
@@ -269,8 +271,10 @@ object VideoPlayerController {
         }
 
         hasAutoRetriedForCurrent = false
+        stopTicker()
         val player = getOrCreatePlayer(ctx)
         player.stop()
+        player.clearMediaItems()
 
         _state.update {
             it.copy(
@@ -283,9 +287,13 @@ object VideoPlayerController {
                 isExpanded = true,
                 isLoading = true,
                 isBuffering = true,
+                isPlaying = false,
+                isEnded = false,
                 positionMs = 0L,
                 durationMs = (preview?.durationSeconds ?: 0L) * 1000L,
                 errorMessage = null,
+                isWaitingRoom = false,
+                waitingRoomMessage = null,
                 playerError = null,
                 sponsorSegments = emptyList(),
                 skippedSegmentStarts = emptySet(),
@@ -343,22 +351,63 @@ object VideoPlayerController {
                     }
                 }
                 .onFailure { err ->
+                    val raw = err.localizedMessage.orEmpty()
+                    val waitingMsg = parseWaitingRoomMessage(raw)
                     _state.update {
                         it.copy(
                             isLoading = false,
                             isBuffering = false,
-                            errorMessage = err.localizedMessage ?: "Gagal mengambil info video"
+                            isPlaying = false,
+                            errorMessage = waitingMsg ?: raw.ifBlank { "Gagal mengambil info video" },
+                            isWaitingRoom = waitingMsg != null,
+                            waitingRoomMessage = waitingMsg
                         )
                     }
                 }
         }
     }
 
+    private fun parseWaitingRoomMessage(raw: String): String? {
+        if (!raw.contains("LIVE_STREAM_OFFLINE", ignoreCase = true) &&
+            !raw.contains("live event will begin", ignoreCase = true) &&
+            !raw.contains("Premieres in", ignoreCase = true)
+        ) {
+            return null
+        }
+
+        val quoted = Regex("\"([^\"]+)\"").find(raw)?.groupValues?.getOrNull(1)?.trim()
+            ?: raw.substringAfter("LIVE_STREAM_OFFLINE:", missingDelimiterValue = raw).trim()
+
+        val relMatch = Regex("""begin in\s+(\d+)\s+(second|minute|hour|day)s?""", RegexOption.IGNORE_CASE)
+            .find(quoted)
+        if (relMatch != null) {
+            val amount = relMatch.groupValues[1]
+            val unitId = when (relMatch.groupValues[2].lowercase()) {
+                "second" -> "detik"
+                "minute" -> "menit"
+                "hour" -> "jam"
+                "day" -> "hari"
+                else -> relMatch.groupValues[2]
+            }
+            return "Live belum dimulai — akan dimulai dalam $amount $unitId."
+        }
+
+        return if (quoted.isNotBlank()) quoted else "Live streaming ini belum dimulai."
+    }
+
     fun reloadCurrent() {
         val url = _state.value.activeUrl ?: return
         val preview = _state.value.previewCard
         hasAutoRetriedForCurrent = false
-        _state.update { it.copy(detail = null, errorMessage = null, playerError = null) }
+        _state.update {
+            it.copy(
+                detail = null,
+                errorMessage = null,
+                isWaitingRoom = false,
+                waitingRoomMessage = null,
+                playerError = null
+            )
+        }
         openVideo(url, preview)
     }
 
@@ -452,6 +501,7 @@ object VideoPlayerController {
         toastJob?.cancel()
         stopTicker()
         exoPlayer?.stop()
+        exoPlayer?.clearMediaItems()
         _state.value = VideoPlayerState()
     }
 
