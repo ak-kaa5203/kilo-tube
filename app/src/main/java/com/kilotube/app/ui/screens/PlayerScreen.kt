@@ -2516,7 +2516,7 @@ fun PlayerScreen(
                     }
                 }
                 Text(
-                    text = "Tersimpan di folder Downloads/KiloTube",
+                    text = "Tersimpan di folder Downloads/FekaTube",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)

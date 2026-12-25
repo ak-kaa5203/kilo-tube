@@ -33,8 +33,8 @@ object OfflineDownloadsManager {
             MediaStore.Downloads.DATE_MODIFIED,
             MediaStore.Downloads.RELATIVE_PATH
         )
-        val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
-        val selectionArgs = arrayOf("%KiloTube%")
+        val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ? OR ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+        val selectionArgs = arrayOf("%FekaTube%", "%KiloTube%")
         val sortOrder = "${MediaStore.Downloads.DATE_MODIFIED} DESC"
         buildList {
             context.contentResolver.query(collection, projection, selection, selectionArgs, sortOrder)?.use { cursor ->
@@ -66,14 +66,16 @@ object OfflineDownloadsManager {
     }.getOrDefault(emptyList())
 
     private fun listFromDirectory(): List<OfflineMediaItem> = runCatching {
-        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "KiloTube")
-        if (!dir.exists() || !dir.isDirectory) return@runCatching emptyList()
-        dir.listFiles()
-            ?.filter { f ->
+        val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val dirs = listOf(File(base, "FekaTube"), File(base, "KiloTube"))
+            .filter { it.exists() && it.isDirectory }
+        if (dirs.isEmpty()) return@runCatching emptyList()
+        dirs.flatMap { it.listFiles()?.toList().orEmpty() }
+            .filter { f ->
                 f.isFile && f.extension.lowercase() in setOf("mp4", "m4a", "webm", "mp3")
             }
-            ?.sortedByDescending { it.lastModified() }
-            ?.map { f ->
+            .sortedByDescending { it.lastModified() }
+            .map { f ->
                 OfflineMediaItem(
                     id = "file_${f.absolutePath.hashCode()}",
                     title = f.nameWithoutExtension,
@@ -83,7 +85,6 @@ object OfflineDownloadsManager {
                     lastModifiedMs = f.lastModified()
                 )
             }
-            .orEmpty()
     }.getOrDefault(emptyList())
 
     suspend fun deleteDownload(context: Context, item: OfflineMediaItem): Boolean = withContext(Dispatchers.IO) {

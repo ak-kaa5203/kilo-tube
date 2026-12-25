@@ -46,7 +46,7 @@ object YouTubeExtrasApi {
 
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "KiloTube/0.5 (Android)")
+                    .header("User-Agent", "FekaTube/0.6 (Android)")
                     .build()
 
                 OkHttpDownloader.sharedClient.newCall(req).execute().use { resp ->
@@ -101,7 +101,7 @@ object YouTubeExtrasApi {
             val url = "https://returnyoutubedislikeapi.com/votes?videoId=$videoId"
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "KiloTube/0.5 (Android)")
+                .header("User-Agent", "FekaTube/0.6 (Android)")
                 .build()
 
             OkHttpDownloader.sharedClient.newCall(req).execute().use { resp ->

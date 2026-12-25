@@ -789,11 +789,11 @@ object VideoPlayerController {
             val ext = if (isAudio) "m4a" else "mp4"
             val req = android.app.DownloadManager.Request(android.net.Uri.parse(streamUrl))
                 .setTitle(title)
-                .setDescription(if (isAudio) "Audio offline KiloTube" else "Video offline KiloTube")
+                .setDescription(if (isAudio) "Audio offline FekaTube" else "Video offline FekaTube")
                 .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(
                     android.os.Environment.DIRECTORY_DOWNLOADS,
-                    "KiloTube/$safeName.$ext"
+                    "FekaTube/$safeName.$ext"
                 )
                 .addRequestHeader("User-Agent", OkHttpDownloader.USER_AGENT)
             val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
@@ -911,7 +911,7 @@ object VideoPlayerController {
             viewCount = 0L,
             likeCount = -1L,
             uploadDate = OfflineDownloadsManager.formatBytes(item.sizeBytes),
-            description = "File lokal tersimpan di Downloads/KiloTube",
+            description = "File lokal tersimpan di Downloads/FekaTube",
             durationSeconds = 0L,
             isLive = false,
             hlsUrl = null,

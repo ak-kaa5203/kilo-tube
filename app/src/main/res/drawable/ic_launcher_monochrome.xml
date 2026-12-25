@@ -1,0 +1,13 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Pure white minimal Play triangle with crisp diagonal speed cutout (Android 13+ monochrome) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M39,34 C39,31.2 42.1,29.5 44.5,31 L55.4,37.8 L39,65.5 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M59.5,40.3 L73.2,48.8 C75.7,50.3 75.7,53.9 73.2,55.4 L44.5,73.2 C42.1,74.7 39,73 39,70.2 L39,69.8 Z" />
+</vector>

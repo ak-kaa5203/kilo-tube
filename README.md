@@ -1,6 +1,6 @@
-# KiloTube
+# FekaTube
 
-A clean, lightweight, ad-free Android YouTube client built with **Kotlin + Jetpack Compose + Material 3 + Media3 (ExoPlayer) + NewPipeExtractor + InnerTube**.
+A clean, lightweight, ad-free Android YouTube client *(formerly KiloTube)* built with **Kotlin + Jetpack Compose + Material 3 + Media3 (ExoPlayer) + NewPipeExtractor + InnerTube**.
 
 > **Disclaimer:** This project is for educational and personal use only. It is not affiliated with or endorsed by Google or YouTube.
 
@@ -25,7 +25,7 @@ A clean, lightweight, ad-free Android YouTube client built with **Kotlin + Jetpa
   - **Audio Equalizer & Loudness Boost** (`Normal`, `Bass`, `Vokal`, `Treble`, `Podcast` + `+3/+6/+9 dB`)
   - **SponsorBlock** with per-category toggles & **Subtitle Styling** (size & background opacity)
   - **Interactive Like/Dislike, Subscribe, Comment Posting**, Return YouTube Dislike, and flicker-free **Live Chat** (`TextureView` + keep-alive)
-  - **Offline Downloads** (`Downloads/KiloTube/`) with in-app **Offline** tab for playback & deletion
+  - **Offline Downloads** (`Downloads/FekaTube/`) with in-app **Offline** tab for playback & deletion
 - **Account-Linked Library & Channel Pages**:
   - Full playlist CRUD (`History`, `Watch Later`, `Liked`, `Playlists`, `Subscriptions`, `Offline`)
   - **Channel tabs**: `Videos` | `Shorts` | `Live`
