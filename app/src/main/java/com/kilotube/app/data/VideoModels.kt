@@ -68,6 +68,19 @@ data class SponsorSegment(
     val category: String
 )
 
+data class WaitingRoomInfo(
+    val videoId: String,
+    val status: String,
+    val title: String?,
+    val channelName: String?,
+    val thumbnailUrl: String?,
+    val scheduledStartEpochSec: Long?,
+    val reasonText: String?,
+    val mainText: String?,
+    val subtitleText: String?,
+    val pollDelayMs: Long = 15_000L
+)
+
 data class VideoDetail(
     val url: String,
     val videoId: String?,

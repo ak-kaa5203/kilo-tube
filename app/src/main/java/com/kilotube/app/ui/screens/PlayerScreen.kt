@@ -3,6 +3,7 @@ package com.kilotube.app.ui.screens
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -13,6 +14,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,17 +51,24 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.Button
@@ -67,10 +77,12 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -78,6 +90,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -86,8 +99,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -102,6 +117,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.kilotube.app.MainActivity
+import com.kilotube.app.R
 import com.kilotube.app.data.CommentItem
 import com.kilotube.app.data.VideoCardItem
 import com.kilotube.app.data.VideoPlayerController
@@ -112,6 +128,9 @@ import com.kilotube.app.ui.components.LiveChatPanel
 import com.kilotube.app.ui.components.VideoDetailSkeleton
 import com.kilotube.app.ui.components.VideoStageLoader
 import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private val PLAYBACK_SPEEDS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
 
@@ -140,15 +159,30 @@ fun PlayerScreen(
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showCommentsSheet by remember { mutableStateOf(false) }
     var showLiveChat by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var liveChatKeepAlive by remember(state.activeUrl) { mutableStateOf(false) }
+    LaunchedEffect(showLiveChat) {
+        if (showLiveChat) liveChatKeepAlive = true
+    }
 
     var seekFeedback by remember { mutableStateOf<String?>(null) }
     var gestureFeedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+    var isDraggingSeek by remember { mutableStateOf(false) }
+    var dragSeekFraction by remember { mutableFloatStateOf(0f) }
     var currentBrightness by remember {
         mutableFloatStateOf(
             activity.window.attributes.screenBrightness.takeIf { it in 0f..1f } ?: 0.5f
         )
     }
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+
+    // Auto-hide custom playback controls after 3.2s while actively playing
+    LaunchedEffect(controllerVisible, state.isPlaying, isDraggingSeek, state.isEnded) {
+        if (controllerVisible && state.isPlaying && !isDraggingSeek && !state.isEnded && !state.isLoading) {
+            delay(3_200L)
+            controllerVisible = false
+        }
+    }
 
     // Keep-screen-on is enforced at the MainActivity window level whenever KiloTube is open.
     val shouldKeepAwake = state.isExpanded && (state.isPlaying || state.isBuffering || state.isLoading)
@@ -206,13 +240,18 @@ fun PlayerScreen(
 
     BackHandler {
         when {
-            isFullscreen -> isFullscreen = false
+            showSettingsSheet -> showSettingsSheet = false
             showLiveChat -> showLiveChat = false
+            isFullscreen -> isFullscreen = false
             else -> onMinimize()
         }
     }
 
-    Column(
+    val activeVideoId = state.detail?.videoId ?: state.activeUrl?.let { YouTubeExtrasApi.extractVideoId(it) }
+    val showFullscreenSideChat = isFullscreen && !isInPip && showLiveChat && !activeVideoId.isNullOrBlank()
+    val sideChatWidth = 320.dp
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(if (isFullscreen || isInPip) Color.Black else MaterialTheme.colorScheme.background)
@@ -220,25 +259,33 @@ fun PlayerScreen(
                 if (isFullscreen || isInPip) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()
             )
     ) {
-        // 16:9 / Fullscreen Video Stage
+        Column(modifier = Modifier.fillMaxSize().zIndex(1f)) {
+        // 16:9 / Fullscreen Video Stage (shrinks cleanly on right when fullscreen Live Chat is docked)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
-                    if (isFullscreen || isInPip) Modifier.fillMaxSize() else Modifier.aspectRatio(16f / 9f)
+                    when {
+                        showFullscreenSideChat -> Modifier.fillMaxSize().padding(end = sideChatWidth)
+                        isFullscreen || isInPip -> Modifier.fillMaxSize()
+                        else -> Modifier.aspectRatio(16f / 9f)
+                    }
                 )
                 .background(Color.Black)
                 .pointerInput(isInPip, isFullscreen) {
                     if (isInPip) return@pointerInput
                     detectTapGestures(
                         onTap = {
-                            val pv = playerViewRef ?: return@detectTapGestures
-                            if (pv.isControllerFullyVisible) pv.hideController() else pv.showController()
+                            if (state.errorMessage == null && !state.isLoading) {
+                                controllerVisible = !controllerVisible
+                            }
                         },
                         onDoubleTap = { offset ->
-                            val isRight = offset.x > size.width / 2f
-                            VideoPlayerController.seekBy(if (isRight) 10_000L else -10_000L)
-                            seekFeedback = if (isRight) "+10 dtk" else "-10 dtk"
+                            if (state.errorMessage == null && state.detail?.isLive != true) {
+                                val isRight = offset.x > size.width / 2f
+                                VideoPlayerController.seekBy(if (isRight) 10_000L else -10_000L)
+                                seekFeedback = if (isRight) "+10 dtk" else "-10 dtk"
+                            }
                         }
                     )
                 }
@@ -269,17 +316,12 @@ fun PlayerScreen(
         ) {
             AndroidView(
                 factory = { ctx ->
-                    PlayerView(ctx).apply {
+                    // TextureView eliminates SurfaceView hole-punching flicker when toggling WebView Live Chat or animating overlays
+                    (LayoutInflater.from(ctx).inflate(R.layout.kilotube_player_view, null) as PlayerView).apply {
                         player = exoPlayer
-                        useController = !isInPip && state.errorMessage == null && !state.isLoading
+                        useController = false
                         keepScreenOn = shouldKeepAwake
-                        controllerShowTimeoutMs = 3000
                         setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                        setControllerVisibilityListener(
-                            PlayerView.ControllerVisibilityListener { visibility ->
-                                controllerVisible = visibility == View.VISIBLE
-                            }
-                        )
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
                             ViewGroup.LayoutParams.MATCH_PARENT
@@ -288,16 +330,28 @@ fun PlayerScreen(
                     }
                 },
                 update = { pv ->
-                    val allowControls = !isInPip && state.errorMessage == null && !state.isLoading
-                    pv.useController = allowControls
+                    pv.useController = false
                     pv.keepScreenOn = shouldKeepAwake
-                    if (!allowControls) pv.hideController()
                 },
                 modifier = Modifier.fillMaxSize()
             )
 
             // Opaque stage cover prevents stale frames from a previous video bleeding through
             if (state.errorMessage != null) {
+                val wrInfo = state.waitingRoomInfo
+                val targetEpochSec = wrInfo?.scheduledStartEpochSec
+                var nowEpochSec by remember(targetEpochSec) {
+                    mutableLongStateOf(System.currentTimeMillis() / 1000L)
+                }
+                if (state.isWaitingRoom && targetEpochSec != null) {
+                    LaunchedEffect(targetEpochSec) {
+                        while (true) {
+                            nowEpochSec = System.currentTimeMillis() / 1000L
+                            delay(1_000L)
+                        }
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -305,23 +359,72 @@ fun PlayerScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     if (state.isWaitingRoom) {
+                        val thumbUrl = wrInfo?.thumbnailUrl ?: state.previewCard?.thumbnailUrl
+                        if (!thumbUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = thumbUrl,
+                                contentDescription = wrInfo?.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(Color(0x88000000), Color(0xBB000000))
+                                        )
+                                    )
+                            )
+                        }
+
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier.padding(horizontal = 24.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Schedule,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(44.dp)
-                            )
+                            Surface(
+                                color = Color(0xFFE53935),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "MENDATANG",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
                             Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "WAITING ROOM",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                            if (targetEpochSec != null) {
+                                Text(
+                                    text = YouTubeExtrasApi.formatCountdown(targetEpochSec - nowEpochSec),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                if (!wrInfo.mainText.isNullOrBlank()) {
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = wrInfo.mainText,
+                                        color = Color(0xDDFFFFFF),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "WAITING ROOM",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
                         }
                     }
                 }
@@ -338,31 +441,42 @@ fun PlayerScreen(
                 )
             }
 
-            // Auto-hiding clean top scrim + compact controls synced with PlayerView!
+            val topActiveVideoId = state.detail?.videoId ?: state.activeUrl?.let { YouTubeExtrasApi.extractVideoId(it) }
+            // Sleek custom Compose video controls overlay (zero clutter, zero duplicate pills)
             androidx.compose.animation.AnimatedVisibility(
-                visible = !isInPip && (controllerVisible || state.isLoading || state.playerError != null || state.errorMessage != null),
+                visible = !isInPip && (controllerVisible || state.isEnded || state.isLoading || state.playerError != null || state.errorMessage != null),
                 enter = fadeIn(),
                 exit = fadeOut(),
-                modifier = Modifier.align(Alignment.TopCenter)
+                modifier = Modifier.fillMaxSize()
             ) {
+                val showFullControls = state.errorMessage == null && !state.isLoading && state.playerError == null
+                val currentDetail = state.detail
+                val isLiveStream = currentDetail?.isLive == true
+
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .background(
-                            Brush.verticalGradient(
-                                colors = listOf(Color(0xAA000000), Color.Transparent)
-                            )
+                            if (showFullControls) Color(0x66000000) else Color.Transparent
                         )
-                        .padding(horizontal = 8.dp, vertical = 6.dp)
                 ) {
+                    // Top bar: minimize on left, subtle CC & PiP on right
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color(0x99000000), Color.Transparent)
+                                )
+                            )
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
                             onClick = { if (isFullscreen) isFullscreen = false else onMinimize() },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(36.dp)
                         ) {
                             Icon(
                                 imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.KeyboardArrowDown,
@@ -372,13 +486,12 @@ fun PlayerScreen(
                             )
                         }
 
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val currentDetail = state.detail
-                            if (currentDetail != null && !currentDetail.isLive) {
-                                if (currentDetail.subtitles.isNotEmpty()) {
+                        if (showFullControls) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (!isLiveStream && currentDetail != null && currentDetail.subtitles.isNotEmpty()) {
                                     IconButton(
                                         onClick = { showSubtitleSheet = true },
                                         modifier = Modifier.size(36.dp)
@@ -398,63 +511,296 @@ fun PlayerScreen(
                                     }
                                 }
 
-                                Surface(
-                                    color = Color(0x55000000),
-                                    shape = RoundedCornerShape(50),
-                                    modifier = Modifier.clickable { showSpeedSheet = true }
+                                if (isLiveStream && !topActiveVideoId.isNullOrBlank()) {
+                                    IconButton(
+                                        onClick = {
+                                            showLiveChat = !showLiveChat
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.Chat,
+                                            contentDescription = if (showLiveChat) "Tutup Live Chat" else "Buka Live Chat",
+                                            tint = if (showLiveChat) MaterialTheme.colorScheme.primary else Color.White,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+
+                                IconButton(
+                                    onClick = { activity.enterVideoPip() },
+                                    modifier = Modifier.size(36.dp)
                                 ) {
-                                    Text(
-                                        text = "${state.playbackSpeed}x",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    Icon(
+                                        imageVector = Icons.Rounded.PictureInPictureAlt,
+                                        contentDescription = "PiP",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
 
-                                if (currentDetail.streamOptions.isNotEmpty()) {
-                                    Surface(
-                                        color = Color(0x55000000),
-                                        shape = RoundedCornerShape(50),
-                                        modifier = Modifier.clickable { showQualitySheet = true }
-                                    ) {
-                                        Text(
-                                            text = state.selectedStream?.label?.substringBefore(" ") ?: "Auto",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = Color.White,
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                IconButton(
+                                    onClick = {
+                                        showSettingsSheet = true
+                                        controllerVisible = true
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = "Pengaturan player",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Center controls: -10s | Play/Pause/Replay | +10s (clean, balanced sizing)
+                    if (showFullControls && !state.isBuffering) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(28.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.align(Alignment.Center)
+                        ) {
+                            if (!isLiveStream) {
+                                Surface(
+                                    color = Color(0x55000000),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            VideoPlayerController.seekBy(-10_000L)
+                                            controllerVisible = true
+                                        }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Replay10,
+                                            contentDescription = "Mundur 10 detik",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(24.dp)
                                         )
                                     }
                                 }
                             }
 
-                            IconButton(
-                                onClick = { activity.enterVideoPip() },
-                                modifier = Modifier.size(36.dp)
+                            Surface(
+                                color = Color(0x88000000),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(58.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        VideoPlayerController.togglePlayPause()
+                                        controllerVisible = true
+                                    }
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PictureInPictureAlt,
-                                    contentDescription = "PiP",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = when {
+                                            state.isEnded -> Icons.Rounded.Replay
+                                            state.isPlaying -> Icons.Rounded.Pause
+                                            else -> Icons.Rounded.PlayArrow
+                                        },
+                                        contentDescription = when {
+                                            state.isEnded -> "Putar ulang"
+                                            state.isPlaying -> "Jeda"
+                                            else -> "Putar"
+                                        },
+                                        tint = Color.White,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
                             }
 
-                            IconButton(
-                                onClick = { isFullscreen = !isFullscreen },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
-                                    contentDescription = "Layar penuh",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
+                            if (!isLiveStream) {
+                                Surface(
+                                    color = Color(0x55000000),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            VideoPlayerController.seekBy(10_000L)
+                                            controllerVisible = true
+                                        }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Forward10,
+                                            contentDescription = "Maju 10 detik",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Bottom bar: timestamp / LIVE pill on left, Fullscreen on right, sleek Slider below
+                    if (showFullControls) {
+                        val durMs = state.durationMs.coerceAtLeast(0L)
+                        val displayPosMs = if (isDraggingSeek && durMs > 0L) {
+                            (dragSeekFraction * durMs).toLong()
+                        } else {
+                            state.positionMs.coerceIn(0L, if (durMs > 0L) durMs else Long.MAX_VALUE)
+                        }
+                        val sliderValue = if (isDraggingSeek) {
+                            dragSeekFraction
+                        } else if (durMs > 0L) {
+                            (state.positionMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(Color.Transparent, Color(0xAA000000))
+                                    )
                                 )
+                                .padding(horizontal = 12.dp, vertical = 2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isLiveStream) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier
+                                            .background(Color(0x66000000), RoundedCornerShape(4.dp))
+                                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFFF3B30))
+                                        )
+                                        Text(
+                                            text = "LIVE",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "${formatPlayerTime(displayPosMs)} / ${formatPlayerTime(durMs)}",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = { isFullscreen = !isFullscreen },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                                        contentDescription = "Layar penuh",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+
+                            if (!isLiveStream && durMs > 0L) {
+                                // Sleek custom YouTube-style thin seekbar (3.5dp track + 12dp circular red thumb)
+                                val clampedFrac = sliderValue.coerceIn(0f, 1f)
+                                Box(
+                                    contentAlignment = Alignment.CenterStart,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(22.dp)
+                                        .pointerInput(durMs) {
+                                            detectTapGestures { offset ->
+                                                val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                VideoPlayerController.seekTo((frac * durMs).toLong())
+                                                controllerVisible = true
+                                            }
+                                        }
+                                        .pointerInput(durMs) {
+                                            detectHorizontalDragGestures(
+                                                onDragStart = { offset ->
+                                                    isDraggingSeek = true
+                                                    dragSeekFraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                    controllerVisible = true
+                                                },
+                                                onHorizontalDrag = { change, _ ->
+                                                    change.consume()
+                                                    dragSeekFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                                    controllerVisible = true
+                                                },
+                                                onDragEnd = {
+                                                    VideoPlayerController.seekTo((dragSeekFraction * durMs).toLong())
+                                                    isDraggingSeek = false
+                                                },
+                                                onDragCancel = {
+                                                    isDraggingSeek = false
+                                                }
+                                            )
+                                        }
+                                ) {
+                                    androidx.compose.foundation.Canvas(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(14.dp)
+                                    ) {
+                                        val centerY = size.height / 2f
+                                        val trackH = 3.5.dp.toPx()
+                                        val radius = trackH / 2f
+                                        val thumbRadius = if (isDraggingSeek) 7.dp.toPx() else 5.5.dp.toPx()
+                                        val activeW = size.width * clampedFrac
+                                        drawRoundRect(
+                                            color = Color(0x55FFFFFF),
+                                            topLeft = androidx.compose.ui.geometry.Offset(0f, centerY - radius),
+                                            size = androidx.compose.ui.geometry.Size(size.width, trackH),
+                                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius)
+                                        )
+                                        if (activeW > 0f) {
+                                            drawRoundRect(
+                                                color = Color(0xFFFF3B30),
+                                                topLeft = androidx.compose.ui.geometry.Offset(0f, centerY - radius),
+                                                size = androidx.compose.ui.geometry.Size(activeW, trackH),
+                                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius)
+                                            )
+                                        }
+                                        drawCircle(
+                                            color = Color(0xFFFF3B30),
+                                            radius = thumbRadius,
+                                            center = androidx.compose.ui.geometry.Offset(activeW.coerceIn(thumbRadius, size.width - thumbRadius), centerY)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.height(6.dp))
                             }
                         }
                     }
                 }
+            }
+
+            // Ultra-thin edge progress indicator while VOD controls are hidden
+            if (!isInPip && !controllerVisible && state.errorMessage == null && !state.isLoading && state.detail?.isLive != true && state.durationMs > 0L) {
+                LinearProgressIndicator(
+                    progress = { (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f) },
+                    color = Color(0xFFFF3B30),
+                    trackColor = Color(0x33FFFFFF),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.BottomCenter)
+                )
             }
 
             if (!isInPip) {
@@ -559,52 +905,184 @@ fun PlayerScreen(
             }
         }
 
-        // Sleek Modern Metadata & Related Content
-        val activeVideoId = state.detail?.videoId ?: state.activeUrl?.let { YouTubeExtrasApi.extractVideoId(it) }
+        // Sleek Modern Metadata & Related Content + Persistent LiveChat (zIndex/alpha -> zero unmount/reflow flicker!)
         if (!isFullscreen && !isInPip) {
-            if (showLiveChat && !activeVideoId.isNullOrBlank()) {
-                LiveChatPanel(
-                    videoId = activeVideoId,
-                    onClose = { showLiveChat = false },
+            val chatVisiblePortrait = showLiveChat && !activeVideoId.isNullOrBlank()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                )
-            } else {
-                when {
+                        .fillMaxSize()
+                        .zIndex(if (chatVisiblePortrait) -1f else 1f)
+                        .graphicsLayer { alpha = if (chatVisiblePortrait) 0f else 1f }
+                        .background(MaterialTheme.colorScheme.background)
+                ) {
+                    when {
                     state.isLoading -> {
                         VideoDetailSkeleton(modifier = Modifier.fillMaxSize())
                     }
 
                     state.isWaitingRoom -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
+                        val wrInfo = state.waitingRoomInfo
+                        val targetEpochSec = wrInfo?.scheduledStartEpochSec
+                        var nowEpochSec by remember(targetEpochSec) {
+                            mutableLongStateOf(System.currentTimeMillis() / 1000L)
+                        }
+                        if (targetEpochSec != null) {
+                            LaunchedEffect(targetEpochSec) {
+                                while (true) {
+                                    nowEpochSec = System.currentTimeMillis() / 1000L
+                                    delay(1_000L)
+                                }
+                            }
+                        }
+
+                        val localScheduleText = remember(targetEpochSec) {
+                            targetEpochSec?.let { epoch ->
+                                val fmt = SimpleDateFormat("EEEE, d MMM yyyy • HH:mm z", Locale.forLanguageTag("id-ID"))
+                                fmt.format(Date(epoch * 1000L))
+                            }
+                        }
+                        val pollSec = ((wrInfo?.pollDelayMs ?: 15_000L) / 1000L).coerceAtLeast(10L)
+
+                        LazyColumn(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.fillMaxSize()
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Schedule,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(40.dp)
-                                )
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = "Live belum dimulai",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = state.waitingRoomMessage
-                                        ?: "Live streaming ini masih di waiting room.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(18.dp))
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val displayTitle = wrInfo?.title ?: state.previewCard?.title
+                                    if (!displayTitle.isNullOrBlank()) {
+                                        Text(
+                                            text = displayTitle,
+                                            style = MaterialTheme.typography.titleLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                    val displayChannel = wrInfo?.channelName ?: state.previewCard?.uploaderName
+                                    if (!displayChannel.isNullOrBlank()) {
+                                        Text(
+                                            text = displayChannel,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+
+                            state.waitingRoomScheduleDeltaSec?.takeIf { it != 0L }?.let { delta ->
+                                item {
+                                    Surface(
+                                        color = Color(0x33FFA000),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Update,
+                                                contentDescription = null,
+                                                tint = Color(0xFFFFB74D),
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Column {
+                                                Text(
+                                                    text = "Jadwal diperbarui host",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = Color(0xFFFFCC80),
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = YouTubeExtrasApi.formatScheduleDelta(delta),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            item {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(16.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Schedule,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Text(
+                                                text = if (targetEpochSec != null && targetEpochSec - nowEpochSec <= 0L) {
+                                                    "Menunggu host memulai live..."
+                                                } else {
+                                                    "Live belum dimulai"
+                                                },
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+
+                                        if (targetEpochSec != null) {
+                                            Text(
+                                                text = YouTubeExtrasApi.formatCountdown(targetEpochSec - nowEpochSec),
+                                                style = MaterialTheme.typography.headlineSmall,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+
+                                        if (!localScheduleText.isNullOrBlank()) {
+                                            Text(
+                                                text = "Jadwal: $localScheduleText",
+                                                style = MaterialTheme.typography.bodyMedium
+                                            )
+                                        } else {
+                                            Text(
+                                                text = state.waitingRoomMessage
+                                                    ?: "Live streaming ini masih di waiting room.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        if (!wrInfo?.subtitleText.isNullOrBlank()) {
+                                            Text(
+                                                text = "Info channel: ${wrInfo.subtitleText}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        Text(
+                                            text = "Auto-cek tiap ${pollSec} dtk • otomatis putar saat host live",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+
+                            item {
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     if (!activeVideoId.isNullOrBlank()) {
                                         Button(onClick = { showLiveChat = true }) {
@@ -677,8 +1155,9 @@ fun PlayerScreen(
                                     Spacer(modifier = Modifier.height(6.dp))
                                     val stats = buildList {
                                         if (info.viewCount >= 0) add("${formatCount(info.viewCount)} views")
-                                        if (!info.uploadDate.isNullOrBlank()) add(info.uploadDate)
-                                        state.selectedStream?.let { add(it.label.substringBefore(" ")) }
+                                        val prettyDate = formatUploadDate(info.uploadDate)
+                                        if (!prettyDate.isNullOrBlank()) add(prettyDate)
+                                        if (info.isLive) add("LIVE")
                                         if (state.sponsorSegments.isNotEmpty()) add("SponsorBlock")
                                     }.joinToString(" • ")
                                     Text(
@@ -785,9 +1264,12 @@ fun PlayerScreen(
 
                                     Spacer(modifier = Modifier.height(12.dp))
 
-                                    // Uniform Action Pills
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (info.isLive && !info.videoId.isNullOrBlank()) {
+                                    // Uniform, compact Action Pills (no duplicate PiP/speed/quality clutter!)
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        contentPadding = PaddingValues(end = 12.dp)
+                                    ) {
+                                        if (info.isLive && !activeVideoId.isNullOrBlank()) {
                                             item {
                                                 ActionPill(
                                                     icon = Icons.AutoMirrored.Rounded.Chat,
@@ -807,16 +1289,6 @@ fun PlayerScreen(
                                                     VideoPlayerController.loadCommentsIfNeeded()
                                                 }
                                             )
-                                        }
-                                        if (info.audioTracks.size > 1) {
-                                            item {
-                                                ActionPill(
-                                                    icon = Icons.Rounded.RecordVoiceOver,
-                                                    label = state.selectedAudioTrack?.label ?: "Audio",
-                                                    selected = false,
-                                                    onClick = { showAudioSheet = true }
-                                                )
-                                            }
                                         }
                                         if (!info.isLive && info.streamOptions.isNotEmpty()) {
                                             item {
@@ -839,18 +1311,20 @@ fun PlayerScreen(
                                         item {
                                             ActionPill(
                                                 icon = Icons.Rounded.Headphones,
-                                                label = "BG Audio",
+                                                label = "Audio BG",
                                                 selected = state.backgroundAudioEnabled,
                                                 onClick = { VideoPlayerController.toggleBackgroundAudio() }
                                             )
                                         }
-                                        item {
-                                            ActionPill(
-                                                icon = Icons.Rounded.PictureInPictureAlt,
-                                                label = "PiP",
-                                                selected = false,
-                                                onClick = { activity.enterVideoPip() }
-                                            )
+                                        if (info.audioTracks.size > 1) {
+                                            item {
+                                                ActionPill(
+                                                    icon = Icons.Rounded.RecordVoiceOver,
+                                                    label = state.selectedAudioTrack?.label ?: "Bahasa",
+                                                    selected = false,
+                                                    onClick = { showAudioSheet = true }
+                                                )
+                                            }
                                         }
                                     }
 
@@ -920,9 +1394,51 @@ fun PlayerScreen(
                         }
                     }
                 }
+                } // end metadata Box
+
+                if (liveChatKeepAlive && !activeVideoId.isNullOrBlank()) {
+                    LiveChatPanel(
+                        videoId = activeVideoId,
+                        onClose = { showLiveChat = false },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (chatVisiblePortrait) 2f else -1f)
+                            .graphicsLayer { alpha = if (chatVisiblePortrait) 1f else 0f }
+                            .background(Color(0xFF0F0F0F))
+                    )
+                }
+            } // end portrait lower Box
+        }
+        } // end Column
+
+        // Docked side-by-side Live Chat panel in landscape fullscreen mode (constant 320.dp kept alive -> zero flicker/reflow!)
+        if (isFullscreen && !isInPip && liveChatKeepAlive && !activeVideoId.isNullOrBlank()) {
+            val chatVisible = showFullscreenSideChat
+            Row(
+                modifier = Modifier
+                    .width(sideChatWidth)
+                    .fillMaxHeight()
+                    .align(Alignment.CenterEnd)
+                    .zIndex(if (chatVisible) 2f else -1f)
+                    .graphicsLayer { alpha = if (chatVisible) 1f else 0f }
+                    .background(Color(0xFF0F0F0F))
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                )
+                LiveChatPanel(
+                    videoId = activeVideoId,
+                    onClose = { showLiveChat = false },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                )
             }
         }
-    }
+    } // end root Box
 
     // Quality Sheet
     if (showQualitySheet && state.detail != null) {
@@ -963,6 +1479,133 @@ fun PlayerScreen(
                             Icon(Icons.Rounded.Check, "Aktif", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // Unified Player Settings Sheet (Resolution, Speed, Captions, Audio, BG Audio, PiP, Live Chat)
+    if (showSettingsSheet) {
+        val d = state.detail
+        val settingsVideoId = d?.videoId ?: state.activeUrl?.let { YouTubeExtrasApi.extractVideoId(it) }
+        val isLiveHere = d?.isLive == true
+
+        ModalBottomSheet(onDismissRequest = { showSettingsSheet = false }) {
+            Column(modifier = Modifier.padding(bottom = 24.dp)) {
+                Text(
+                    text = "Pengaturan Player",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+
+                if (d != null && !d.isLive && d.streamOptions.isNotEmpty()) {
+                    PlayerSettingRow(
+                        icon = Icons.Rounded.HighQuality,
+                        title = "Kualitas / Resolusi",
+                        value = state.selectedStream?.label ?: "Auto",
+                        onClick = {
+                            showSettingsSheet = false
+                            showQualitySheet = true
+                        }
+                    )
+                }
+
+                PlayerSettingRow(
+                    icon = Icons.Rounded.Speed,
+                    title = "Kecepatan putar",
+                    value = if (state.playbackSpeed == 1.0f) "Normal (1.0x)" else "${state.playbackSpeed}x",
+                    onClick = {
+                        showSettingsSheet = false
+                        showSpeedSheet = true
+                    }
+                )
+
+                if (d != null && !d.isLive) {
+                    PlayerSettingRow(
+                        icon = if (state.selectedSubtitle != null) Icons.Rounded.ClosedCaption else Icons.Rounded.ClosedCaptionOff,
+                        title = "Subtitle / Caption",
+                        value = if (d.subtitles.isEmpty()) {
+                            "Tidak tersedia"
+                        } else {
+                            state.selectedSubtitle?.label ?: "Nonaktif"
+                        },
+                        enabled = d.subtitles.isNotEmpty(),
+                        onClick = {
+                            showSettingsSheet = false
+                            showSubtitleSheet = true
+                        }
+                    )
+                }
+
+                if (d != null && d.audioTracks.isNotEmpty()) {
+                    PlayerSettingRow(
+                        icon = Icons.Rounded.RecordVoiceOver,
+                        title = "Trek audio",
+                        value = state.selectedAudioTrack?.label ?: "Audio Asli",
+                        enabled = d.audioTracks.size > 1,
+                        onClick = {
+                            showSettingsSheet = false
+                            showAudioSheet = true
+                        }
+                    )
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp, horizontal = 20.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { VideoPlayerController.toggleBackgroundAudio() }
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Headphones,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                        Column {
+                            Text("Audio latar belakang", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "Tetap putar suara saat keluar aplikasi",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = state.backgroundAudioEnabled,
+                        onCheckedChange = { VideoPlayerController.toggleBackgroundAudio() }
+                    )
+                }
+
+                PlayerSettingRow(
+                    icon = Icons.Rounded.PictureInPictureAlt,
+                    title = "Picture-in-Picture (PiP)",
+                    value = "Buka",
+                    onClick = {
+                        showSettingsSheet = false
+                        activity.enterVideoPip()
+                    }
+                )
+
+                if (isLiveHere && !settingsVideoId.isNullOrBlank()) {
+                    PlayerSettingRow(
+                        icon = Icons.AutoMirrored.Rounded.Chat,
+                        title = "Live Chat",
+                        value = if (showLiveChat) "Tutup" else "Buka",
+                        onClick = {
+                            showSettingsSheet = false
+                            showLiveChat = !showLiveChat
+                        }
+                    )
                 }
             }
         }
@@ -1305,5 +1948,68 @@ private fun CommentRow(
                 }
             }
         }
+    }
+}
+
+private fun formatPlayerTime(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}
+
+private fun formatUploadDate(raw: String?): String? {
+    if (raw.isNullOrBlank()) return null
+    val isoDate = Regex("""^(\d{4})-(\d{2})-(\d{2})""").find(raw.trim()) ?: return raw
+    val year = isoDate.groupValues[1]
+    val month = isoDate.groupValues[2].toIntOrNull() ?: return raw
+    val day = isoDate.groupValues[3].toIntOrNull() ?: return raw
+    val months = listOf("", "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
+    val mLabel = months.getOrNull(month) ?: return raw
+    return "$day $mLabel $year"
+}
+
+@Composable
+private fun PlayerSettingRow(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val contentAlpha = if (enabled) 1f else 0.45f
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 13.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha)
+            )
+        }
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }

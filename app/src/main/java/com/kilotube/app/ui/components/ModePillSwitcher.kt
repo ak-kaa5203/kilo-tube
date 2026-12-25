@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -27,13 +27,13 @@ import androidx.compose.ui.unit.dp
 
 /**
  * Compact segmented pill toggle in the top app bar for switching seamlessly
- * between YouTube (Video) and YouTube Music (Musik) without wasting bottom space.
+ * between YouTube (Video) and YouTube Shorts (Shorts) without wasting bottom space.
  */
 @Composable
 fun ModePillSwitcher(
-    isMusicSelected: Boolean,
+    isShortsSelected: Boolean,
     onSelectVideo: () -> Unit,
-    onSelectMusic: () -> Unit,
+    onSelectShorts: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -48,7 +48,7 @@ fun ModePillSwitcher(
         ) {
             PillTab(
                 label = "Video",
-                selected = !isMusicSelected,
+                selected = !isShortsSelected,
                 icon = {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
@@ -59,16 +59,16 @@ fun ModePillSwitcher(
                 onClick = onSelectVideo
             )
             PillTab(
-                label = "Musik",
-                selected = isMusicSelected,
+                label = "Shorts",
+                selected = isShortsSelected,
                 icon = {
                     Icon(
-                        imageVector = Icons.Rounded.MusicNote,
+                        imageVector = Icons.Rounded.Bolt,
                         contentDescription = null,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                 },
-                onClick = onSelectMusic
+                onClick = onSelectShorts
             )
         }
     }

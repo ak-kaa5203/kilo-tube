@@ -33,36 +33,23 @@ data class HomeFeedState(
         }
 }
 
-data class MusicFeedState(
-    val selectedMood: String = "Pop Indo",
-    val searchQuery: String = "",
-    val isSearchMode: Boolean = false,
-    val tracksByKey: Map<String, List<MusicTrack>> = emptyMap(),
-    val nextPageByKey: Map<String, Page?> = emptyMap(),
+data class ShortsFeedState(
+    val items: List<VideoCardItem> = emptyList(),
+    val nextPage: Page? = null,
     val isLoading: Boolean = false,
-    val isRefreshing: Boolean = false,
     val isLoadingMore: Boolean = false,
     val errorMessage: String? = null,
-    val scrollIndex: Int = 0,
-    val scrollOffset: Int = 0
-) {
-    val currentKey: String
-        get() = if (isSearchMode) "search:$searchQuery" else "mood:$selectedMood"
-    val currentTracks: List<MusicTrack>
-        get() = tracksByKey[currentKey].orEmpty()
-    val canLoadMore: Boolean
-        get() = nextPageByKey[currentKey] != null
-}
+    val activeIndex: Int = 0
+)
 
 /**
  * Process-scoped reactive stores with infinite-scroll pagination support so navigating
- * to Player/Channel/Search or switching Video <-> Musik never wipes loaded feeds or
+ * to Player/Channel/Search or switching Video <-> Shorts never wipes loaded feeds or
  * resets scroll positions. Refreshes only on pull-to-refresh, logo tap, or auth change.
  */
 object FeedStore {
     const val CATEGORY_PERSONAL = "Untuk Kamu"
     const val CATEGORY_TRENDING = "Trending"
-    const val MOOD_OFFLINE = "Tersimpan"
 
     val homeCategoryQueries: Map<String, String?> = mapOf(
         CATEGORY_PERSONAL to null,
@@ -73,24 +60,15 @@ object FeedStore {
         "Podcast" to "podcast indonesia"
     )
 
-    val musicMoodQueries: List<Pair<String, String>> = listOf(
-        "Pop Indo" to "lagu pop indonesia terbaru",
-        "Trending" to "top songs indonesia 2026",
-        "Galau" to "lagu galau indonesia",
-        "Santai" to "lagu santai akustik indonesia",
-        "Lo-Fi" to "lofi chill beats",
-        "J-Pop" to "jpop popular hits",
-        "Rock" to "rock hits",
-        "EDM" to "electronic dance music hits"
-    )
+    private const val SHORTS_QUERY = "#shorts indonesia"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val _home = MutableStateFlow(HomeFeedState())
     val home: StateFlow<HomeFeedState> = _home.asStateFlow()
 
-    private val _music = MutableStateFlow(MusicFeedState())
-    val music: StateFlow<MusicFeedState> = _music.asStateFlow()
+    private val _shorts = MutableStateFlow(ShortsFeedState())
+    val shorts: StateFlow<ShortsFeedState> = _shorts.asStateFlow()
 
     private var lastAuthCookieHash: Int = 0
 
@@ -292,129 +270,74 @@ object FeedStore {
         _home.update { it.copy(scrollIndex = index, scrollOffset = offset) }
     }
 
-    fun selectMusicMood(mood: String) {
-        _music.update {
-            it.copy(
-                selectedMood = mood,
-                searchQuery = "",
-                isSearchMode = false,
-                scrollIndex = 0,
-                scrollOffset = 0,
-                errorMessage = null
-            )
-        }
-        if (mood != MOOD_OFFLINE) {
-            ensureMusicLoaded(forceRefresh = false)
-        }
-    }
-
-    fun updateMusicSearchQuery(query: String) {
-        _music.update { it.copy(searchQuery = query) }
-    }
-
-    fun searchMusic(query: String) {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return
-        _music.update {
-            it.copy(
-                searchQuery = trimmed,
-                isSearchMode = true,
-                scrollIndex = 0,
-                scrollOffset = 0,
-                errorMessage = null
-            )
-        }
-        ensureMusicLoaded(forceRefresh = true)
-    }
-
-    fun resetMusicSearch() {
-        _music.update { it.copy(searchQuery = "", isSearchMode = false, errorMessage = null) }
-        if (_music.value.selectedMood != MOOD_OFFLINE) {
-            ensureMusicLoaded(forceRefresh = false)
-        }
-    }
-
-    fun ensureMusicLoaded(forceRefresh: Boolean) {
-        val state = _music.value
-        if (!state.isSearchMode && state.selectedMood == MOOD_OFFLINE) return
-        val key = state.currentKey
-        val cached = state.tracksByKey[key]
-        if (!forceRefresh && !cached.isNullOrEmpty()) return
-        if (state.isLoading || state.isRefreshing) return
-
-        val query = if (state.isSearchMode) {
-            state.searchQuery
-        } else {
-            musicMoodQueries.firstOrNull { it.first == state.selectedMood }?.second ?: state.selectedMood
-        }
+    fun ensureShortsLoaded(forceRefresh: Boolean) {
+        val state = _shorts.value
+        if (!forceRefresh && state.items.isNotEmpty()) return
+        if (state.isLoading) return
 
         scope.launch {
-            _music.update {
+            _shorts.update {
                 it.copy(
-                    isLoading = cached.isNullOrEmpty(),
-                    isRefreshing = forceRefresh && !cached.isNullOrEmpty(),
+                    isLoading = true,
                     isLoadingMore = false,
-                    errorMessage = null
+                    errorMessage = null,
+                    activeIndex = if (forceRefresh) 0 else it.activeIndex
                 )
             }
-            YouTubeMusicRepository.searchSongsPaged(query, nextPage = null)
+            YouTubeRepository.searchVideosPaged(SHORTS_QUERY, nextPage = null)
                 .onSuccess { page ->
-                    _music.update { s ->
-                        s.copy(
-                            tracksByKey = s.tracksByKey + (key to page.items),
-                            nextPageByKey = s.nextPageByKey + (key to page.nextPage),
+                    val filtered = filterShorts(page.items)
+                    _shorts.update {
+                        it.copy(
+                            items = filtered.ifEmpty { page.items },
+                            nextPage = page.nextPage,
                             isLoading = false,
-                            isRefreshing = false,
                             errorMessage = null
                         )
                     }
                 }
                 .onFailure { err ->
-                    _music.update {
+                    _shorts.update {
                         it.copy(
                             isLoading = false,
-                            isRefreshing = false,
-                            errorMessage = err.localizedMessage ?: "Gagal memuat musik"
+                            errorMessage = err.localizedMessage ?: "Gagal memuat Shorts"
                         )
                     }
                 }
         }
     }
 
-    fun loadMoreMusic() {
-        val state = _music.value
-        if (!state.isSearchMode && state.selectedMood == MOOD_OFFLINE) return
-        if (state.isLoading || state.isRefreshing || state.isLoadingMore) return
-        val key = state.currentKey
-        val nextPage = state.nextPageByKey[key] ?: return
-
-        val query = if (state.isSearchMode) {
-            state.searchQuery
-        } else {
-            musicMoodQueries.firstOrNull { it.first == state.selectedMood }?.second ?: state.selectedMood
-        }
+    fun loadMoreShorts() {
+        val state = _shorts.value
+        if (state.isLoading || state.isLoadingMore) return
+        val nextPage = state.nextPage ?: return
 
         scope.launch {
-            _music.update { it.copy(isLoadingMore = true) }
-            YouTubeMusicRepository.searchSongsPaged(query, nextPage)
+            _shorts.update { it.copy(isLoadingMore = true) }
+            YouTubeRepository.searchVideosPaged(SHORTS_QUERY, nextPage)
                 .onSuccess { page ->
-                    _music.update { cur ->
-                        val existing = cur.tracksByKey[key].orEmpty()
-                        val merged = (existing + page.items).distinctBy { it.url }
+                    val filtered = filterShorts(page.items).ifEmpty { page.items }
+                    _shorts.update { cur ->
                         cur.copy(
-                            tracksByKey = cur.tracksByKey + (key to merged),
-                            nextPageByKey = cur.nextPageByKey + (key to page.nextPage),
+                            items = (cur.items + filtered).distinctBy { it.url },
+                            nextPage = page.nextPage,
                             isLoadingMore = false
                         )
                     }
                 }
                 .onFailure {
-                    _music.update { it.copy(isLoadingMore = false) }
+                    _shorts.update { it.copy(isLoadingMore = false) }
                 }
         }
     }
 
-    fun saveMusicScroll(index: Int, offset: Int) {
-        _music.update { it.copy(scrollIndex = index, scrollOffset = offset) }
+    fun saveShortsIndex(index: Int) {
+        _shorts.update { it.copy(activeIndex = index) }
+    }
+
+    private fun filterShorts(list: List<VideoCardItem>): List<VideoCardItem> {
+        return list.filter { item ->
+            !item.isLive && (item.url.contains("/shorts/") || item.durationSeconds in 1L..75L)
+        }
     }
 }

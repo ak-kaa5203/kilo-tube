@@ -86,7 +86,7 @@ private val LOGGED_IN_CATEGORIES = listOf(FeedStore.CATEGORY_PERSONAL) + GUEST_C
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    onSwitchToMusic: () -> Unit,
+    onSwitchToShorts: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenLogin: () -> Unit,
     onOpenChannel: (String) -> Unit,
@@ -180,9 +180,9 @@ fun HomeScreen(
                         }
 
                         ModePillSwitcher(
-                            isMusicSelected = false,
+                            isShortsSelected = false,
                             onSelectVideo = { triggerManualRefresh() },
-                            onSelectMusic = onSwitchToMusic
+                            onSelectShorts = onSwitchToShorts
                         )
                     }
                 },

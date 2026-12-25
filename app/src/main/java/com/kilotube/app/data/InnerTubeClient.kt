@@ -355,19 +355,46 @@ object InnerTubeClient {
 
     private fun parseCompactCount(text: String): Long {
         if (text.isBlank()) return -1L
-        val cleaned = text.lowercase()
+        val lower = text.lowercase()
+        val isIndonesian = lower.contains("ditonton") ||
+            lower.contains("ribu") ||
+            lower.contains("juta") ||
+            lower.contains("miliar") ||
+            lower.contains("rb") ||
+            lower.contains("jt")
+
+        val cleaned = lower
             .replace("views", "")
+            .replace("view", "")
             .replace("ditonton", "")
-            .replace("x", "")
-            .replace(" ", "")
+            .replace(" x ", " ")
+            .replace("×", " ")
+            .replace('\u00a0', ' ')
             .trim()
-        val match = Regex("([0-9]+(?:[.,][0-9]+)?)(rb|jt|[kmb])?").find(cleaned) ?: return -1L
-        val numStr = match.groupValues[1].replace(",", ".")
-        val base = numStr.toDoubleOrNull() ?: return -1L
-        val multiplier = when (match.groupValues[2]) {
-            "k", "rb" -> 1_000.0
-            "m", "jt" -> 1_000_000.0
-            "b" -> 1_000_000_000.0
+
+        val match = Regex("""([0-9]+(?:[.,][0-9]+)*)\s*(miliar|billion|juta|million|ribu|thousand|rb|jt|[kmb])?""")
+            .find(cleaned) ?: return -1L
+        val rawNum = match.groupValues[1]
+        val suffix = match.groupValues[2]
+
+        val base = if (suffix.isEmpty()) {
+            // No unit suffix: separators are thousands separators (e.g. "1.234.567" or "1,234,567")
+            rawNum.replace(".", "").replace(",", "").toDoubleOrNull()
+        } else {
+            // Unit suffix present: normalize decimal comma/dot (e.g. "22,4 jt" or "22.4M")
+            val normalized = when {
+                rawNum.contains(',') && rawNum.contains('.') -> rawNum.replace(".", "").replace(",", ".")
+                rawNum.contains(',') -> rawNum.replace(",", ".")
+                else -> rawNum
+            }
+            normalized.toDoubleOrNull()
+        } ?: return -1L
+
+        val multiplier = when (suffix) {
+            "k", "rb", "ribu", "thousand" -> 1_000.0
+            "jt", "juta", "million" -> 1_000_000.0
+            "b", "miliar", "billion" -> 1_000_000_000.0
+            "m" -> if (isIndonesian) 1_000_000_000.0 else 1_000_000.0
             else -> 1.0
         }
         return (base * multiplier).toLong()

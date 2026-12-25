@@ -203,7 +203,7 @@ class YoutubeChunkedDataSource(
     }
 
     companion object {
-        // 9.5 MB matches YouTube's sweet spot for fast, unthrottled videoplayback fetches
-        private const val CHUNK_SIZE_BYTES = 9L * 1024L * 1024L + 512L * 1024L
+        // 3 MB keeps seeks and recovery snappy on 2.4 GHz Wi-Fi / mobile while avoiding open-ended throttling
+        private const val CHUNK_SIZE_BYTES = 3L * 1024L * 1024L
     }
 }

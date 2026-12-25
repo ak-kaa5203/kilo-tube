@@ -10,6 +10,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -18,6 +19,8 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.SingleSampleMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -48,6 +51,9 @@ data class VideoPlayerState(
     val errorMessage: String? = null,
     val isWaitingRoom: Boolean = false,
     val waitingRoomMessage: String? = null,
+    val waitingRoomInfo: WaitingRoomInfo? = null,
+    val waitingRoomScheduleDeltaSec: Long? = null,
+    val waitingRoomLastCheckedMs: Long = 0L,
     val playerError: String? = null,
     val sponsorSegments: List<SponsorSegment> = emptyList(),
     val skippedSegmentStarts: Set<Long> = emptySet(),
@@ -72,6 +78,7 @@ object VideoPlayerController {
     private var exoPlayer: ExoPlayer? = null
     private var loadJob: Job? = null
     private var tickerJob: Job? = null
+    private var waitingRoomPollJob: Job? = null
     private var toastJob: Job? = null
     private var hasAutoRetriedForCurrent: Boolean = false
 
@@ -84,6 +91,19 @@ object VideoPlayerController {
         )
     }
 
+    // Fail fast on HTTP 400/403/404/410 instead of wasting ~4s retrying inside ExoPlayer before falling back
+    private val fastFailErrorPolicy = object : DefaultLoadErrorHandlingPolicy() {
+        override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+            val httpErr = loadErrorInfo.exception as? HttpDataSource.InvalidResponseCodeException
+            if (httpErr != null && httpErr.responseCode in listOf(400, 403, 404, 410)) {
+                return C.TIME_UNSET
+            }
+            return super.getRetryDelayMsFor(loadErrorInfo)
+        }
+
+        override fun getMinimumLoadableRetryCount(dataType: Int): Int = 2
+    }
+
     fun init(context: Context) {
         appContext = context.applicationContext
     }
@@ -92,13 +112,13 @@ object VideoPlayerController {
         appContext = context.applicationContext
         exoPlayer?.let { return it }
 
-        // Generous buffer prevents audio underruns/crackling and smooths out mobile network dips
+        // Balanced buffer: fast startup (600ms) and snappy rebuffer recovery (1.5s) while keeping 20s-60s ahead
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 25_000,
-                /* maxBufferMs = */ 90_000,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 3_500
+                /* minBufferMs = */ 20_000,
+                /* maxBufferMs = */ 60_000,
+                /* bufferForPlaybackMs = */ 600,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_500
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -191,6 +211,7 @@ object VideoPlayerController {
                     if (!d.hlsUrl.isNullOrBlank() && cur.selectedStream != null) {
                         _state.update { it.copy(selectedStream = null) }
                         val hlsSource = HlsMediaSource.Factory(dataSourceFactory)
+                            .setLoadErrorHandlingPolicy(fastFailErrorPolicy)
                             .createMediaSource(MediaItem.fromUri(d.hlsUrl))
                         player.setMediaSource(hlsSource)
                         player.prepare()
@@ -228,9 +249,7 @@ object VideoPlayerController {
             YouTubeRepository.getVideoDetail(url)
                 .onSuccess { fetched ->
                     if (_state.value.activeUrl != url) return@onSuccess
-                    val preferred = fetched.streamOptions
-                        .firstOrNull { !it.isMuxed && it.height in 480..1080 }
-                        ?: fetched.streamOptions.firstOrNull()
+                    val preferred = pickDefaultStream(fetched)
                     val defaultAudio = fetched.audioTracks.firstOrNull { it.isOriginal }
                         ?: fetched.audioTracks.firstOrNull()
                     _state.update {
@@ -262,7 +281,6 @@ object VideoPlayerController {
 
     fun openVideo(url: String, preview: VideoCardItem? = null) {
         val ctx = appContext ?: return
-        MusicPlayerController.pause()
 
         val current = _state.value
         if (current.activeUrl == url && current.detail != null && current.errorMessage == null && current.playerError == null) {
@@ -272,6 +290,7 @@ object VideoPlayerController {
 
         hasAutoRetriedForCurrent = false
         stopTicker()
+        stopWaitingRoomPoller()
         val player = getOrCreatePlayer(ctx)
         player.stop()
         player.clearMediaItems()
@@ -294,6 +313,9 @@ object VideoPlayerController {
                 errorMessage = null,
                 isWaitingRoom = false,
                 waitingRoomMessage = null,
+                waitingRoomInfo = null,
+                waitingRoomScheduleDeltaSec = null,
+                waitingRoomLastCheckedMs = 0L,
                 playerError = null,
                 sponsorSegments = emptyList(),
                 skippedSegmentStarts = emptySet(),
@@ -309,10 +331,7 @@ object VideoPlayerController {
         loadJob = scope.launch {
             YouTubeRepository.getVideoDetail(url)
                 .onSuccess { fetched ->
-                    val preferred = fetched.streamOptions
-                        .firstOrNull { !it.isMuxed && it.height in 720..1080 }
-                        ?: fetched.streamOptions.firstOrNull { it.height <= 1080 }
-                        ?: fetched.streamOptions.firstOrNull()
+                    val preferred = pickDefaultStream(fetched)
                     val defaultAudio = fetched.audioTracks.firstOrNull { it.isOriginal }
                         ?: fetched.audioTracks.firstOrNull()
 
@@ -353,18 +372,98 @@ object VideoPlayerController {
                 .onFailure { err ->
                     val raw = err.localizedMessage.orEmpty()
                     val waitingMsg = parseWaitingRoomMessage(raw)
-                    _state.update {
-                        it.copy(
-                            isLoading = false,
-                            isBuffering = false,
-                            isPlaying = false,
-                            errorMessage = waitingMsg ?: raw.ifBlank { "Gagal mengambil info video" },
-                            isWaitingRoom = waitingMsg != null,
-                            waitingRoomMessage = waitingMsg
-                        )
+                    if (waitingMsg != null) {
+                        val vid = YouTubeExtrasApi.extractVideoId(url)
+                        val initialInfo = if (!vid.isNullOrBlank()) {
+                            YouTubeExtrasApi.fetchWaitingRoomInfo(vid)
+                        } else null
+                        if (_state.value.activeUrl != url) return@onFailure
+
+                        if (initialInfo?.status == "OK") {
+                            // Stream flipped live right between requests!
+                            reloadCurrent()
+                            return@onFailure
+                        }
+
+                        _state.update {
+                            it.copy(
+                                isLoading = false,
+                                isBuffering = false,
+                                isPlaying = false,
+                                errorMessage = waitingMsg,
+                                isWaitingRoom = true,
+                                waitingRoomMessage = waitingMsg,
+                                waitingRoomInfo = initialInfo,
+                                waitingRoomScheduleDeltaSec = null,
+                                waitingRoomLastCheckedMs = System.currentTimeMillis()
+                            )
+                        }
+                        if (!vid.isNullOrBlank()) {
+                            startWaitingRoomPoller(url, vid, initialInfo?.pollDelayMs ?: 15_000L)
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                isLoading = false,
+                                isBuffering = false,
+                                isPlaying = false,
+                                errorMessage = raw.ifBlank { "Gagal mengambil info video" },
+                                isWaitingRoom = false,
+                                waitingRoomMessage = null,
+                                waitingRoomInfo = null
+                            )
+                        }
                     }
                 }
         }
+    }
+
+    private fun startWaitingRoomPoller(url: String, videoId: String, initialDelayMs: Long) {
+        stopWaitingRoomPoller()
+        waitingRoomPollJob = scope.launch {
+            var delayMs = initialDelayMs.coerceIn(10_000L, 60_000L)
+            while (true) {
+                delay(delayMs)
+                val cur = _state.value
+                if (!cur.isWaitingRoom || cur.activeUrl != url) break
+
+                val updated = YouTubeExtrasApi.fetchWaitingRoomInfo(videoId) ?: continue
+                if (_state.value.activeUrl != url || !_state.value.isWaitingRoom) break
+
+                if (updated.status == "OK") {
+                    android.util.Log.i("KiloTubePlayer", "WaitingRoom went LIVE: $videoId")
+                    stopWaitingRoomPoller()
+                    reloadCurrent()
+                    break
+                }
+
+                val prevStart = _state.value.waitingRoomInfo?.scheduledStartEpochSec
+                val nextStart = updated.scheduledStartEpochSec
+                val newDelta = if (prevStart != null && nextStart != null && nextStart != prevStart) {
+                    android.util.Log.i(
+                        "KiloTubePlayer",
+                        "WaitingRoom rescheduled: $videoId delta=${nextStart - prevStart}s ($prevStart -> $nextStart)"
+                    )
+                    nextStart - prevStart
+                } else {
+                    _state.value.waitingRoomScheduleDeltaSec
+                }
+
+                delayMs = updated.pollDelayMs.coerceIn(10_000L, 60_000L)
+                _state.update {
+                    it.copy(
+                        waitingRoomInfo = updated,
+                        waitingRoomScheduleDeltaSec = newDelta,
+                        waitingRoomLastCheckedMs = System.currentTimeMillis()
+                    )
+                }
+            }
+        }
+    }
+
+    private fun stopWaitingRoomPoller() {
+        waitingRoomPollJob?.cancel()
+        waitingRoomPollJob = null
     }
 
     private fun parseWaitingRoomMessage(raw: String): String? {
@@ -399,12 +498,15 @@ object VideoPlayerController {
         val url = _state.value.activeUrl ?: return
         val preview = _state.value.previewCard
         hasAutoRetriedForCurrent = false
+        stopWaitingRoomPoller()
         _state.update {
             it.copy(
                 detail = null,
                 errorMessage = null,
                 isWaitingRoom = false,
                 waitingRoomMessage = null,
+                waitingRoomInfo = null,
+                waitingRoomScheduleDeltaSec = null,
                 playerError = null
             )
         }
@@ -459,7 +561,14 @@ object VideoPlayerController {
         val p = exoPlayer ?: return
         val target = (p.currentPosition + deltaMs).coerceIn(0L, p.duration.coerceAtLeast(0L))
         p.seekTo(target)
-        _state.update { it.copy(positionMs = target) }
+        _state.update { it.copy(positionMs = target, isEnded = false) }
+    }
+
+    fun seekTo(targetMs: Long) {
+        val p = exoPlayer ?: return
+        val target = targetMs.coerceIn(0L, p.duration.coerceAtLeast(0L))
+        p.seekTo(target)
+        _state.update { it.copy(positionMs = target, isEnded = false) }
     }
 
     fun loadCommentsIfNeeded() {
@@ -491,7 +600,6 @@ object VideoPlayerController {
 
     fun expand() {
         if (_state.value.activeUrl != null) {
-            MusicPlayerController.pause()
             _state.update { it.copy(isExpanded = true) }
         }
     }
@@ -500,6 +608,7 @@ object VideoPlayerController {
         loadJob?.cancel()
         toastJob?.cancel()
         stopTicker()
+        stopWaitingRoomPoller()
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         _state.value = VideoPlayerState()
@@ -525,22 +634,27 @@ object VideoPlayerController {
         val baseSource: MediaSource? = when {
             videoDetail.isLive && !videoDetail.hlsUrl.isNullOrBlank() -> {
                 HlsMediaSource.Factory(dataSourceFactory)
+                    .setLoadErrorHandlingPolicy(fastFailErrorPolicy)
                     .createMediaSource(MediaItem.fromUri(videoDetail.hlsUrl))
             }
             option != null && !option.isMuxed && !effectiveAudioUrl.isNullOrBlank() -> {
                 val videoSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                    .setLoadErrorHandlingPolicy(fastFailErrorPolicy)
                     .createMediaSource(MediaItem.fromUri(option.videoUrl))
                 val audioSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                    .setLoadErrorHandlingPolicy(fastFailErrorPolicy)
                     .createMediaSource(MediaItem.fromUri(effectiveAudioUrl))
                 // Use adjustPeriodTimeOffsets = false to prevent audio timestamp drift / crackle!
                 MergingMediaSource(false, videoSource, audioSource)
             }
             option != null -> {
                 ProgressiveMediaSource.Factory(dataSourceFactory)
+                    .setLoadErrorHandlingPolicy(fastFailErrorPolicy)
                     .createMediaSource(MediaItem.fromUri(option.videoUrl))
             }
             !videoDetail.hlsUrl.isNullOrBlank() -> {
                 HlsMediaSource.Factory(dataSourceFactory)
+                    .setLoadErrorHandlingPolicy(fastFailErrorPolicy)
                     .createMediaSource(MediaItem.fromUri(videoDetail.hlsUrl))
             }
             else -> null
@@ -558,6 +672,7 @@ object VideoPlayerController {
                 .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
             val subSource = SingleSampleMediaSource.Factory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(fastFailErrorPolicy)
                 .createMediaSource(subConfig, C.TIME_UNSET)
             MergingMediaSource(baseSource, subSource)
         } else {
@@ -608,6 +723,15 @@ object VideoPlayerController {
                 delay(450L)
             }
         }
+    }
+
+    private fun pickDefaultStream(fetched: VideoDetail): VideoStreamOption? {
+        // Default to crisp 720p (much lighter & faster on 2.4 GHz Wi-Fi / mobile); users can manually pick 1080p60
+        return fetched.streamOptions.firstOrNull { !it.isMuxed && it.height == 720 }
+            ?: fetched.streamOptions.firstOrNull { !it.isMuxed && it.height in 480..720 }
+            ?: fetched.streamOptions.firstOrNull { !it.isMuxed && it.height <= 1080 }
+            ?: fetched.streamOptions.firstOrNull { it.height <= 1080 }
+            ?: fetched.streamOptions.firstOrNull()
     }
 
     private fun stopTicker() {

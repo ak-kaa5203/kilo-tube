@@ -19,21 +19,18 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.kilotube.app.MainActivity
-import com.kilotube.app.data.MusicPlayerController
 import com.kilotube.app.data.VideoPlayerController
-import com.kilotube.app.ui.components.FullMusicPlayerSheet
-import com.kilotube.app.ui.components.MusicMiniPlayer
 import com.kilotube.app.ui.components.VideoMiniPlayer
 import com.kilotube.app.ui.screens.ChannelScreen
 import com.kilotube.app.ui.screens.HomeScreen
 import com.kilotube.app.ui.screens.LoginScreen
-import com.kilotube.app.ui.screens.MusicScreen
 import com.kilotube.app.ui.screens.PlayerScreen
 import com.kilotube.app.ui.screens.SearchScreen
+import com.kilotube.app.ui.screens.ShortsScreen
 
 private object Routes {
     const val HOME = "home"
-    const val MUSIC = "music"
+    const val SHORTS = "shorts"
     const val SEARCH = "search"
     const val LOGIN = "login"
     const val CHANNEL = "channel?url={url}"
@@ -43,7 +40,6 @@ private object Routes {
 @Composable
 fun KiloTubeNavHost(activity: MainActivity) {
     val navController = rememberNavController()
-    val musicState by MusicPlayerController.state.collectAsState()
     val videoState by VideoPlayerController.state.collectAsState()
     val pendingVideoUrl by activity.pendingVideoUrl.collectAsState()
     val isInPip by activity.isInPip.collectAsState()
@@ -56,7 +52,6 @@ fun KiloTubeNavHost(activity: MainActivity) {
     }
 
     val showVideoMini = videoState.activeUrl != null && !videoState.isExpanded && !isInPip
-    val showMusicMini = musicState.currentTrack != null && !showVideoMini && !isInPip
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -67,8 +62,8 @@ fun KiloTubeNavHost(activity: MainActivity) {
                 ) {
                     composable(Routes.HOME) {
                         HomeScreen(
-                            onSwitchToMusic = {
-                                navController.navigate(Routes.MUSIC) {
+                            onSwitchToShorts = {
+                                navController.navigate(Routes.SHORTS) {
                                     popUpTo(Routes.HOME) { saveState = true }
                                     launchSingleTop = true
                                     restoreState = true
@@ -81,8 +76,9 @@ fun KiloTubeNavHost(activity: MainActivity) {
                         )
                     }
 
-                    composable(Routes.MUSIC) {
-                        MusicScreen(
+                    composable(Routes.SHORTS) {
+                        ShortsScreen(
+                            isCoveredByOverlay = videoState.activeUrl != null && (videoState.isExpanded || isInPip),
                             onSwitchToVideo = {
                                 navController.navigate(Routes.HOME) {
                                     popUpTo(Routes.HOME) { saveState = true }
@@ -90,7 +86,9 @@ fun KiloTubeNavHost(activity: MainActivity) {
                                     restoreState = true
                                 }
                             },
-                            onOpenLogin = { navController.navigate(Routes.LOGIN) }
+                            onOpenSearch = { navController.navigate(Routes.SEARCH) },
+                            onOpenChannel = { chUrl -> navController.navigate(Routes.channel(chUrl)) },
+                            onOpenFullPlayer = { item -> VideoPlayerController.openVideo(item.url, item) }
                         )
                     }
 
@@ -132,16 +130,10 @@ fun KiloTubeNavHost(activity: MainActivity) {
                     onExpand = { VideoPlayerController.expand() },
                     modifier = Modifier.navigationBarsPadding()
                 )
-            } else if (showMusicMini) {
-                MusicMiniPlayer(
-                    state = musicState,
-                    onExpand = { MusicPlayerController.setExpanded(true) },
-                    modifier = Modifier.navigationBarsPadding()
-                )
             }
         }
 
-        // Persistent video overlay: Home/Music/Search stay alive underneath — NEVER refreshes on return!
+        // Persistent video overlay: Home/Shorts/Search stay alive underneath — NEVER refreshes on return!
         AnimatedVisibility(
             visible = videoState.activeUrl != null && (videoState.isExpanded || isInPip),
             enter = slideInVertically { it },
@@ -152,17 +144,6 @@ fun KiloTubeNavHost(activity: MainActivity) {
                 isInPip = isInPip,
                 onOpenChannel = { chUrl -> navController.navigate(Routes.channel(chUrl)) },
                 onMinimize = { VideoPlayerController.minimize() }
-            )
-        }
-
-        AnimatedVisibility(
-            visible = musicState.isExpanded && musicState.currentTrack != null && !isInPip && !videoState.isExpanded,
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it }
-        ) {
-            FullMusicPlayerSheet(
-                state = musicState,
-                onCollapse = { MusicPlayerController.setExpanded(false) }
             )
         }
     }
