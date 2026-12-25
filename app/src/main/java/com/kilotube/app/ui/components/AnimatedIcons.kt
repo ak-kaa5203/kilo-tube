@@ -1,13 +1,12 @@
 package com.kilotube.app.ui.components
 
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import com.kilotube.app.ui.theme.KiloMotion
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -49,11 +48,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-/** Standard fluid ease-in-out curve (calm, no overshoot/jitter). */
-private val FluidEasing = CubicBezierEasing(0.4f, 0.0f, 0.2f, 1.0f)
+/** Shared standard Cubic-Bezier curve (calm, no overshoot/jitter). */
+private val FluidEasing = KiloMotion.Standard
 
-/** Gentle decelerating curve for interactive state transitions. */
-private val SmoothOutEasing = CubicBezierEasing(0.2f, 0.0f, 0.0f, 1.0f)
+/** Shared gentle decelerating Cubic-Bezier curve for interactive controls. */
+private val SmoothOutEasing = KiloMotion.SmoothOut
 
 /**
  * Minimalist fluid icon wrapper — gentle ease scale without bouncy overshoot.
@@ -72,7 +71,7 @@ fun AnimatedPopIcon(
     LaunchedEffect(trigger) {
         if (trigger != null) {
             pressed = 1f
-            delay(180L)
+            delay(230L)
             pressed = 0f
         }
     }
@@ -82,7 +81,7 @@ fun AnimatedPopIcon(
             active -> 1.03f
             else -> 1f
         },
-        animationSpec = tween(durationMillis = 280, easing = FluidEasing),
+        animationSpec = tween(durationMillis = 380, easing = FluidEasing),
         label = "fluidIconScale"
     )
     Icon(
@@ -110,7 +109,7 @@ fun AnimatedPlayPauseIcon(
 ) {
     val progress by animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0f,
-        animationSpec = tween(durationMillis = 280, easing = FluidEasing),
+        animationSpec = tween(durationMillis = 380, easing = FluidEasing),
         label = "playPauseMorph"
     )
     Canvas(modifier = modifier.size(size)) {
@@ -178,7 +177,7 @@ fun AnimatedRefreshIcon(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1250, easing = LinearEasing),
+            animation = tween(durationMillis = 1650, easing = KiloMotion.Spin),
             repeatMode = RepeatMode.Restart
         ),
         label = "refreshAngle"
@@ -208,7 +207,7 @@ fun AnimatedGearIcon(
 ) {
     val angle by animateFloatAsState(
         targetValue = if (rotated) 60f else 0f,
-        animationSpec = tween(durationMillis = 340, easing = SmoothOutEasing),
+        animationSpec = tween(durationMillis = 480, easing = SmoothOutEasing),
         label = "gearAngle"
     )
     Icon(
@@ -234,7 +233,7 @@ fun AnimatedChevronIcon(
 ) {
     val angle by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 300, easing = FluidEasing),
+        animationSpec = tween(durationMillis = 420, easing = FluidEasing),
         label = "chevronAngle"
     )
     Icon(
@@ -260,7 +259,7 @@ fun AnimatedPlusIcon(
 ) {
     val angle by animateFloatAsState(
         targetValue = if (rotated) 45f else 0f,
-        animationSpec = tween(durationMillis = 280, easing = FluidEasing),
+        animationSpec = tween(durationMillis = 380, easing = FluidEasing),
         label = "plusSpin"
     )
     Icon(
@@ -285,7 +284,7 @@ fun AnimatedShortsIcon(
 ) {
     val scale by animateFloatAsState(
         targetValue = if (active) 1.06f else 1f,
-        animationSpec = tween(durationMillis = 260, easing = FluidEasing),
+        animationSpec = tween(durationMillis = 360, easing = FluidEasing),
         label = "shortsScale"
     )
     Icon(
@@ -315,19 +314,19 @@ fun AnimatedAudioWaveIcon(
     val b1 by infinite.animateFloat(
         initialValue = 0.34f,
         targetValue = 0.86f,
-        animationSpec = infiniteRepeatable(tween(780, easing = FluidEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(1080, easing = FluidEasing), RepeatMode.Reverse),
         label = "eq1"
     )
     val b2 by infinite.animateFloat(
         initialValue = 0.84f,
         targetValue = 0.32f,
-        animationSpec = infiniteRepeatable(tween(920, easing = FluidEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(1260, easing = FluidEasing), RepeatMode.Reverse),
         label = "eq2"
     )
     val b3 by infinite.animateFloat(
         initialValue = 0.44f,
         targetValue = 0.82f,
-        animationSpec = infiniteRepeatable(tween(680, easing = FluidEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(940, easing = FluidEasing), RepeatMode.Reverse),
         label = "eq3"
     )
     Canvas(modifier = modifier.size(size)) {
@@ -363,7 +362,7 @@ fun AnimatedLiveDot(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = FluidEasing),
+            animation = tween(durationMillis = 2100, easing = FluidEasing),
             repeatMode = RepeatMode.Reverse
         ),
         label = "liveBreath"

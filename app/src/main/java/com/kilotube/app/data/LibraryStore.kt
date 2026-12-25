@@ -14,7 +14,8 @@ enum class LibraryTab(val label: String, val browseId: String) {
     WATCH_LATER("Tonton Nanti", "VLWL"),
     LIKED("Disukai", "VLLL"),
     PLAYLISTS("Playlist", "FEplaylist_aggregation"),
-    SUBSCRIPTIONS("Subscription", "FEsubscriptions")
+    SUBSCRIPTIONS("Subscription", "FEsubscriptions"),
+    DOWNLOADS("Offline", "LOCAL_DOWNLOADS")
 }
 
 data class LibraryState(
@@ -59,7 +60,7 @@ object LibraryStore {
 
     fun selectTab(tab: LibraryTab, session: AccountSession) {
         _state.update { it.copy(selectedTab = tab) }
-        if (session.isLoggedIn) {
+        if (tab != LibraryTab.DOWNLOADS && session.isLoggedIn) {
             ensureLoaded(session, tab = tab, forceRefresh = false)
         }
     }
@@ -69,6 +70,7 @@ object LibraryStore {
         tab: LibraryTab = _state.value.selectedTab,
         forceRefresh: Boolean = false
     ) {
+        if (tab == LibraryTab.DOWNLOADS) return
         if (!session.isLoggedIn) return
         syncAuthState(session)
 

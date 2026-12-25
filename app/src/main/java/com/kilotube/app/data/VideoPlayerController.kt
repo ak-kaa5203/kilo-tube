@@ -63,7 +63,14 @@ data class VideoPlayerState(
     val dislikeCount: Long? = null,
     val comments: List<CommentItem> = emptyList(),
     val commentsLoading: Boolean = false,
-    val commentsLoadedForUrl: String? = null
+    val commentsLoadedForUrl: String? = null,
+    val isLooping: Boolean = false,
+    val sleepTimerRemainingSec: Long? = null,
+    val sleepTimerEndOfVideo: Boolean = false,
+    val queue: List<VideoCardItem> = emptyList(),
+    val queueIndex: Int = -1,
+    val userRating: String = "NONE", // NONE | LIKE | DISLIKE
+    val isSubscribed: Boolean = false
 )
 
 /**
@@ -81,8 +88,10 @@ object VideoPlayerController {
     private var loadJob: Job? = null
     private var tickerJob: Job? = null
     private var waitingRoomPollJob: Job? = null
+    private var sleepTimerJob: Job? = null
     private var toastJob: Job? = null
     private var hasAutoRetriedForCurrent: Boolean = false
+    private var tickerTickCount: Int = 0
 
     private val _state = MutableStateFlow(VideoPlayerState())
     val state: StateFlow<VideoPlayerState> = _state.asStateFlow()
@@ -141,7 +150,16 @@ object VideoPlayerController {
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _state.update { it.copy(isPlaying = isPlaying) }
-                if (isPlaying) startTicker() else stopTicker()
+                if (isPlaying) {
+                    AudioEffectsManager.attach(player.audioSessionId)
+                    startTicker()
+                } else {
+                    stopTicker()
+                }
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                AudioEffectsManager.attach(audioSessionId)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -158,10 +176,40 @@ object VideoPlayerController {
                     }
                     Player.STATE_ENDED -> {
                         stopTicker()
+                        val cur = _state.value
+                        val curVid = cur.detail?.videoId ?: cur.activeUrl?.let { YouTubeExtrasApi.extractVideoId(it) }
+                        WatchHistoryStore.savePosition(curVid, player.duration.coerceAtLeast(0L), player.duration.coerceAtLeast(0L))
                         android.util.Log.i(
                             "KiloTubePlayer",
-                            "STATE_ENDED url=${_state.value.activeUrl} pos=${player.currentPosition} dur=${player.duration}"
+                            "STATE_ENDED url=${cur.activeUrl} pos=${player.currentPosition} dur=${player.duration}"
                         )
+                        if (cur.sleepTimerEndOfVideo) {
+                            cancelSleepTimer()
+                            _state.update {
+                                val finalDuration = if (player.duration > 0L) player.duration else it.durationMs
+                                it.copy(
+                                    isBuffering = false,
+                                    isPlaying = false,
+                                    isEnded = true,
+                                    durationMs = finalDuration,
+                                    positionMs = finalDuration,
+                                    sponsorToastText = "Sleep timer selesai"
+                                )
+                            }
+                            return
+                        }
+                        // Advance playlist queue or auto-play first related video
+                        if (cur.queue.isNotEmpty() && cur.queueIndex in 0 until cur.queue.lastIndex) {
+                            playNext()
+                            return
+                        }
+                        if (AppSettingsManager.settings.value.autoPlayNext && cur.detail?.isLive != true) {
+                            val nextRelated = cur.detail?.relatedVideos?.firstOrNull { !it.isMembersOnly && !it.isLive }
+                            if (nextRelated != null) {
+                                openVideo(nextRelated.url, nextRelated)
+                                return
+                            }
+                        }
                         _state.update {
                             val finalDuration = if (player.duration > 0L) player.duration else it.durationMs
                             it.copy(
@@ -297,6 +345,12 @@ object VideoPlayerController {
         player.stop()
         player.clearMediaItems()
 
+        // Persist outgoing video position before switching
+        val prevVid = current.detail?.videoId ?: current.activeUrl?.let { YouTubeExtrasApi.extractVideoId(it) }
+        if (current.detail?.isLive != true && current.durationMs > 0L) {
+            WatchHistoryStore.savePosition(prevVid, player.currentPosition.coerceAtLeast(current.positionMs), current.durationMs)
+        }
+
         _state.update {
             it.copy(
                 activeUrl = url,
@@ -305,6 +359,8 @@ object VideoPlayerController {
                 selectedStream = null,
                 selectedAudioTrack = null,
                 selectedSubtitle = null,
+                userRating = "NONE",
+                isSubscribed = false,
                 isExpanded = true,
                 isLoading = true,
                 isBuffering = true,
@@ -574,6 +630,188 @@ object VideoPlayerController {
         exoPlayer?.playbackParameters = PlaybackParameters(speed)
     }
 
+    fun openQueue(items: List<VideoCardItem>, startIndex: Int = 0, shuffle: Boolean = false) {
+        if (items.isEmpty()) return
+        val playable = if (shuffle) items.shuffled() else items
+        val idx = startIndex.coerceIn(0, playable.lastIndex)
+        _state.update { it.copy(queue = playable, queueIndex = idx) }
+        val target = playable[idx]
+        openVideo(target.url, target)
+    }
+
+    fun playNext() {
+        val cur = _state.value
+        val nextIdx = cur.queueIndex + 1
+        if (cur.queue.isNotEmpty() && nextIdx in cur.queue.indices) {
+            _state.update { it.copy(queueIndex = nextIdx) }
+            val nextItem = cur.queue[nextIdx]
+            openVideo(nextItem.url, nextItem)
+        } else {
+            val nextRel = cur.detail?.relatedVideos?.firstOrNull { !it.isMembersOnly } ?: return
+            openVideo(nextRel.url, nextRel)
+        }
+    }
+
+    fun playPrevious() {
+        val cur = _state.value
+        val prevIdx = cur.queueIndex - 1
+        if (cur.queue.isNotEmpty() && prevIdx in cur.queue.indices) {
+            _state.update { it.copy(queueIndex = prevIdx) }
+            val prevItem = cur.queue[prevIdx]
+            openVideo(prevItem.url, prevItem)
+        } else {
+            seekTo(0L)
+        }
+    }
+
+    fun toggleLoop() {
+        val next = !_state.value.isLooping
+        _state.update { it.copy(isLooping = next) }
+        exoPlayer?.repeatMode = if (next) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+
+    fun setSleepTimerMinutes(minutes: Int?) {
+        cancelSleepTimer()
+        if (minutes == null || minutes <= 0) return
+        val totalSec = minutes * 60L
+        _state.update { it.copy(sleepTimerRemainingSec = totalSec, sleepTimerEndOfVideo = false) }
+        sleepTimerJob = scope.launch {
+            var remaining = totalSec
+            while (remaining > 0L) {
+                delay(1_000L)
+                remaining -= 1L
+                _state.update { it.copy(sleepTimerRemainingSec = remaining) }
+            }
+            exoPlayer?.pause()
+            _state.update {
+                it.copy(
+                    sleepTimerRemainingSec = null,
+                    sponsorToastText = "Sleep timer aktif — video dijeda"
+                )
+            }
+            showTransientToast("Sleep timer aktif — video dijeda")
+        }
+    }
+
+    fun setSleepTimerEndOfVideo() {
+        cancelSleepTimer()
+        _state.update { it.copy(sleepTimerEndOfVideo = true, sleepTimerRemainingSec = null) }
+        showTransientToast("Video akan berhenti di akhir")
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _state.update { it.copy(sleepTimerRemainingSec = null, sleepTimerEndOfVideo = false) }
+    }
+
+    fun toggleLike() {
+        val cur = _state.value
+        val vid = cur.detail?.videoId ?: cur.activeUrl?.let { YouTubeExtrasApi.extractVideoId(it) } ?: return
+        val session = SessionManager.session.value
+        if (!session.isLoggedIn) {
+            showTransientToast("Login dulu untuk Like video")
+            return
+        }
+        val prev = cur.userRating
+        val next = if (prev == "LIKE") "NONE" else "LIKE"
+        _state.update { it.copy(userRating = next) }
+        scope.launch {
+            val res = if (next == "LIKE") {
+                InnerTubeClient.likeVideo(session, vid)
+            } else {
+                InnerTubeClient.removeLike(session, vid)
+            }
+            res.onFailure {
+                _state.update { it.copy(userRating = prev) }
+                showTransientToast("Gagal menyinkronkan Like")
+            }
+        }
+    }
+
+    fun toggleDislike() {
+        val cur = _state.value
+        val vid = cur.detail?.videoId ?: cur.activeUrl?.let { YouTubeExtrasApi.extractVideoId(it) } ?: return
+        val session = SessionManager.session.value
+        if (!session.isLoggedIn) {
+            showTransientToast("Login dulu untuk Dislike video")
+            return
+        }
+        val prev = cur.userRating
+        val next = if (prev == "DISLIKE") "NONE" else "DISLIKE"
+        _state.update { it.copy(userRating = next) }
+        scope.launch {
+            val res = if (next == "DISLIKE") {
+                InnerTubeClient.dislikeVideo(session, vid)
+            } else {
+                InnerTubeClient.removeLike(session, vid)
+            }
+            res.onFailure {
+                _state.update { it.copy(userRating = prev) }
+                showTransientToast("Gagal menyinkronkan Dislike")
+            }
+        }
+    }
+
+    fun toggleSubscribe() {
+        val cur = _state.value
+        val chUrl = cur.detail?.uploaderUrl ?: return
+        val chId = Regex("""/channel/(UC[A-Za-z0-9_-]{20,})""").find(chUrl)?.groupValues?.getOrNull(1)
+        if (chId.isNullOrBlank()) {
+            showTransientToast("ID channel belum tersedia")
+            return
+        }
+        val session = SessionManager.session.value
+        if (!session.isLoggedIn) {
+            showTransientToast("Login dulu untuk Subscribe")
+            return
+        }
+        val next = !cur.isSubscribed
+        _state.update { it.copy(isSubscribed = next) }
+        scope.launch {
+            val res = if (next) {
+                InnerTubeClient.subscribeChannel(session, chId)
+            } else {
+                InnerTubeClient.unsubscribeChannel(session, chId)
+            }
+            res.onSuccess {
+                showTransientToast(if (next) "Berhasil subscribe" else "Berhenti subscribe")
+            }.onFailure {
+                _state.update { it.copy(isSubscribed = !next) }
+                showTransientToast("Gagal mengubah status subscribe")
+            }
+        }
+    }
+
+    fun enqueueDownload(context: Context, title: String, streamUrl: String, isAudio: Boolean): Boolean {
+        return runCatching {
+            val safeName = title.replace(Regex("""[\\/:*?"<>|]"""), "_").take(70).ifBlank { "kilotube_media" }
+            val ext = if (isAudio) "m4a" else "mp4"
+            val req = android.app.DownloadManager.Request(android.net.Uri.parse(streamUrl))
+                .setTitle(title)
+                .setDescription(if (isAudio) "Audio offline KiloTube" else "Video offline KiloTube")
+                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(
+                    android.os.Environment.DIRECTORY_DOWNLOADS,
+                    "KiloTube/$safeName.$ext"
+                )
+                .addRequestHeader("User-Agent", OkHttpDownloader.USER_AGENT)
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
+            dm.enqueue(req)
+            showTransientToast("Mulai mengunduh $safeName.$ext")
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun showTransientToast(msg: String) {
+        _state.update { it.copy(sponsorToastText = msg) }
+        toastJob?.cancel()
+        toastJob = scope.launch {
+            delay(2_400L)
+            _state.update { it.copy(sponsorToastText = null) }
+        }
+    }
+
     fun toggleBackgroundAudio() {
         _state.update { it.copy(backgroundAudioEnabled = !it.backgroundAudioEnabled) }
     }
@@ -642,11 +880,72 @@ object VideoPlayerController {
         }
     }
 
+    fun openLocalMedia(item: OfflineMediaItem) {
+        val ctx = appContext ?: return
+        hasAutoRetriedForCurrent = true // No remote retry needed for local files
+        stopTicker()
+        stopWaitingRoomPoller()
+        val player = getOrCreatePlayer(ctx)
+        player.stop()
+        player.clearMediaItems()
+
+        val card = VideoCardItem(
+            url = item.uriString,
+            title = item.title,
+            uploaderName = if (item.isAudio) "Audio Offline" else "Video Offline",
+            uploaderAvatarUrl = null,
+            thumbnailUrl = null,
+            durationSeconds = 0L,
+            viewCount = 0L,
+            uploadDate = OfflineDownloadsManager.formatBytes(item.sizeBytes),
+            isLive = false
+        )
+        val localDetail = VideoDetail(
+            url = item.uriString,
+            videoId = null,
+            title = item.title,
+            uploaderName = if (item.isAudio) "Audio Offline" else "Video Offline",
+            uploaderUrl = null,
+            uploaderAvatarUrl = null,
+            subscriberCount = -1L,
+            viewCount = 0L,
+            likeCount = -1L,
+            uploadDate = OfflineDownloadsManager.formatBytes(item.sizeBytes),
+            description = "File lokal tersimpan di Downloads/KiloTube",
+            durationSeconds = 0L,
+            isLive = false,
+            hlsUrl = null,
+            dashMpdUrl = null,
+            streamOptions = emptyList(),
+            audioTracks = emptyList(),
+            subtitles = emptyList(),
+            chapters = emptyList(),
+            relatedVideos = emptyList()
+        )
+        _state.update {
+            VideoPlayerState(
+                activeUrl = item.uriString,
+                previewCard = card,
+                detail = localDetail,
+                isExpanded = true,
+                isLoading = false,
+                isBuffering = false
+            )
+        }
+        val mediaItem = MediaItem.fromUri(Uri.parse(item.uriString))
+        player.setMediaItem(mediaItem)
+        player.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+        player.repeatMode = if (_state.value.isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        player.prepare()
+        player.playWhenReady = true
+    }
+
     fun close() {
         loadJob?.cancel()
         toastJob?.cancel()
         stopTicker()
         stopWaitingRoomPoller()
+        AudioEffectsManager.release()
         exoPlayer?.stop()
         exoPlayer?.clearMediaItems()
         _state.value = VideoPlayerState()
@@ -719,15 +1018,27 @@ object VideoPlayerController {
 
         player.setMediaSource(finalSource)
         player.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+        player.repeatMode = if (_state.value.isLooping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
         player.prepare()
-        if (resumePos > 0L) {
-            player.seekTo(resumePos)
+        val savedResumeMs = if (!preservePosition && explicitStartPosMs == 0L && !videoDetail.isLive) {
+            WatchHistoryStore.getResumePositionMs(videoDetail.videoId)
+        } else 0L
+        val effectiveStartMs = if (resumePos > 0L) resumePos else savedResumeMs
+        if (effectiveStartMs > 0L) {
+            player.seekTo(effectiveStartMs)
+            if (savedResumeMs > 0L) {
+                val sec = savedResumeMs / 1000L
+                val min = sec / 60L
+                val rem = sec % 60L
+                showTransientToast("Melanjutkan dari %02d:%02d".format(min, rem))
+            }
         }
         player.playWhenReady = true
     }
 
     private fun startTicker() {
         if (tickerJob?.isActive == true) return
+        tickerTickCount = 0
         tickerJob = scope.launch {
             while (true) {
                 val player = exoPlayer
@@ -737,9 +1048,16 @@ object VideoPlayerController {
                     _state.update { it.copy(positionMs = pos, durationMs = dur) }
 
                     val cur = _state.value
-                    if (player.isPlaying && cur.sponsorSegments.isNotEmpty()) {
+                    tickerTickCount++
+                    if (tickerTickCount % 8 == 0 && cur.detail?.isLive != true && dur > 0L) {
+                        val vid = cur.detail?.videoId ?: cur.activeUrl?.let { YouTubeExtrasApi.extractVideoId(it) }
+                        WatchHistoryStore.savePosition(vid, pos, dur)
+                    }
+                    val appCfg = AppSettingsManager.settings.value
+                    if (player.isPlaying && appCfg.sponsorBlockEnabled && cur.sponsorSegments.isNotEmpty()) {
                         val hit = cur.sponsorSegments.firstOrNull { seg ->
-                            pos in seg.startMs until (seg.endMs - 400L) &&
+                            seg.category in appCfg.sponsorCategories &&
+                                pos in seg.startMs until (seg.endMs - 400L) &&
                                 seg.startMs !in cur.skippedSegmentStarts
                         }
                         if (hit != null) {
@@ -764,10 +1082,11 @@ object VideoPlayerController {
     }
 
     private fun pickDefaultStream(fetched: VideoDetail): VideoStreamOption? {
-        // Default to crisp 720p (much lighter & faster on 2.4 GHz Wi-Fi / mobile); users can manually pick 1080p60
-        return fetched.streamOptions.firstOrNull { !it.isMuxed && it.height == 720 }
+        val targetH = AppSettingsManager.settings.value.defaultQuality
+        return fetched.streamOptions.firstOrNull { !it.isMuxed && it.height == targetH }
+            ?: fetched.streamOptions.filter { !it.isMuxed && it.height <= targetH }.maxByOrNull { it.height }
+            ?: fetched.streamOptions.filter { it.height <= targetH }.maxByOrNull { it.height }
             ?: fetched.streamOptions.firstOrNull { !it.isMuxed && it.height in 480..720 }
-            ?: fetched.streamOptions.firstOrNull { !it.isMuxed && it.height <= 1080 }
             ?: fetched.streamOptions.firstOrNull { it.height <= 1080 }
             ?: fetched.streamOptions.firstOrNull()
     }

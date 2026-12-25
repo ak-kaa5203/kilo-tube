@@ -1,12 +1,11 @@
 package com.kilotube.app.ui.components
 
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import com.kilotube.app.ui.theme.KiloMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,7 +53,7 @@ fun VideoStageLoader(
         initialValue = 0.88f,
         targetValue = 1.28f,
         animationSpec = infiniteRepeatable(
-            animation = tween(950, easing = FastOutSlowInEasing),
+            animation = tween(1350, easing = KiloMotion.Standard),
             repeatMode = RepeatMode.Restart
         ),
         label = "pulseScale"
@@ -63,7 +62,7 @@ fun VideoStageLoader(
         initialValue = 0.55f,
         targetValue = 0f,
         animationSpec = infiniteRepeatable(
-            animation = tween(950, easing = FastOutSlowInEasing),
+            animation = tween(1350, easing = KiloMotion.Standard),
             repeatMode = RepeatMode.Restart
         ),
         label = "pulseAlpha"
@@ -72,25 +71,25 @@ fun VideoStageLoader(
     val bar1 by transition.animateFloat(
         initialValue = 0.35f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(420, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(600, easing = KiloMotion.Standard), RepeatMode.Reverse),
         label = "bar1"
     )
     val bar2 by transition.animateFloat(
         initialValue = 0.95f,
         targetValue = 0.3f,
-        animationSpec = infiniteRepeatable(tween(510, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(720, easing = KiloMotion.Standard), RepeatMode.Reverse),
         label = "bar2"
     )
     val bar3 by transition.animateFloat(
         initialValue = 0.45f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(380, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(540, easing = KiloMotion.Standard), RepeatMode.Reverse),
         label = "bar3"
     )
     val bar4 by transition.animateFloat(
         initialValue = 0.8f,
         targetValue = 0.25f,
-        animationSpec = infiniteRepeatable(tween(460, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        animationSpec = infiniteRepeatable(tween(660, easing = KiloMotion.Standard), RepeatMode.Reverse),
         label = "bar4"
     )
 
@@ -173,7 +172,7 @@ fun VideoDetailSkeleton(modifier: Modifier = Modifier) {
         initialValue = -600f,
         targetValue = 1600f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            animation = tween(durationMillis = 1750, easing = KiloMotion.Standard),
             repeatMode = RepeatMode.Restart
         ),
         label = "shimmerX"

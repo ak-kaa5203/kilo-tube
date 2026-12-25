@@ -33,34 +33,49 @@ object YouTubeRepository {
         withContext(Dispatchers.IO) {
             runCatching {
                 val kioskList = service.kioskList
-                val defaultKioskId = kioskList.defaultKioskId
+                // Avoid YouTube's "Live" kiosk (which NewPipe v0.27 uses as defaultKioskId after Trending retired!)
+                val nonLiveKioskId = kioskList.availableKiosks
+                    .firstOrNull { id -> !id.contains("live", ignoreCase = true) && !id.contains("shorts", ignoreCase = true) }
+                    ?: "Trending"
                 if (nextPage == null) {
-                    val extractor = kioskList.getExtractorById(defaultKioskId, null)
-                    extractor.fetchPage()
-                    val info = KioskInfo.getInfo(extractor)
-                    val items = info.relatedItems
-                        .filterIsInstance<StreamInfoItem>()
-                        .filterNot { it.isShortFormContent }
-                        .map { it.toCardItem() }
-                    if (items.isNotEmpty()) {
-                        PagedVideos(items = items, nextPage = info.nextPage)
+                    val items = runCatching {
+                        val extractor = kioskList.getExtractorById(nonLiveKioskId, null)
+                        extractor.fetchPage()
+                        val info = KioskInfo.getInfo(extractor)
+                        info.relatedItems
+                            .filterIsInstance<StreamInfoItem>()
+                            .filterNot { it.isShortFormContent }
+                            .map { it.toCardItem() }
+                            .filterNot { it.isLive }
+                            .let { list -> return@runCatching PagedVideos(items = list, nextPage = info.nextPage) }
+                    }.getOrNull()
+                    if (items != null && items.items.isNotEmpty()) {
+                        items
                     } else {
-                        searchVideosSyncPaged("trending indonesia", null)
+                        val fallback = searchVideosSyncPaged("trending indonesia hari ini", null)
+                        val nonLive = fallback.items.filterNot { it.isLive }
+                            .sortedByDescending { it.viewCount }
+                        PagedVideos(items = nonLive.ifEmpty { fallback.items }, nextPage = fallback.nextPage)
                     }
                 } else {
-                    val handler = kioskList.getListLinkHandlerFactoryByType(defaultKioskId)
-                        .fromId(defaultKioskId)
+                    val handler = kioskList.getListLinkHandlerFactoryByType(nonLiveKioskId)
+                        .fromId(nonLiveKioskId)
                     val more = KioskInfo.getMoreItems(service, handler.url, nextPage)
                     PagedVideos(
                         items = more.items
                             .filterNot { it.isShortFormContent }
-                            .map { it.toCardItem() },
+                            .map { it.toCardItem() }
+                            .filterNot { it.isLive },
                         nextPage = more.nextPage
                     )
                 }
             }.recoverCatching {
-                if (nextPage == null) searchVideosSyncPaged("trending indonesia", null)
-                else throw it
+                if (nextPage == null) {
+                    val fallback = searchVideosSyncPaged("trending indonesia hari ini", null)
+                    val nonLive = fallback.items.filterNot { it.isLive }
+                        .sortedByDescending { it.viewCount }
+                    PagedVideos(items = nonLive.ifEmpty { fallback.items }, nextPage = fallback.nextPage)
+                } else throw it
             }
         }
 
@@ -222,6 +237,19 @@ object YouTubeRepository {
                         .thenBy { it.label }
                 )
 
+            val chapters = runCatching {
+                info.streamSegments
+                    .filter { !it.title.isNullOrBlank() && it.startTimeSeconds >= 0 }
+                    .map { seg ->
+                        VideoChapter(
+                            title = seg.title.trim(),
+                            startMs = seg.startTimeSeconds * 1000L,
+                            thumbnailUrl = seg.previewUrl?.takeIf { it.isNotBlank() }
+                        )
+                    }
+                    .sortedBy { it.startMs }
+            }.getOrDefault(emptyList())
+
             val related = info.relatedItems
                 .filterIsInstance<StreamInfoItem>()
                 .filterNot { it.isShortFormContent }
@@ -246,6 +274,7 @@ object YouTubeRepository {
                 streamOptions = options.sortedByDescending { it.height },
                 audioTracks = audioTracks,
                 subtitles = subtitles,
+                chapters = chapters,
                 relatedVideos = related
             )
         }
@@ -274,6 +303,20 @@ object YouTubeRepository {
                             isChannelOwner = c.isChannelOwner
                         )
                     }
+            }
+        }
+
+    suspend fun getChannelTabVideos(channelUrl: String, tabFilter: String): Result<List<VideoCardItem>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val info = ChannelInfo.getInfo(service, channelUrl)
+                val targetTab = info.tabs.firstOrNull { tab ->
+                    tab.contentFilters.any { it.equals(tabFilter, ignoreCase = true) }
+                } ?: return@runCatching emptyList()
+                val tabInfo = ChannelTabInfo.getInfo(service, targetTab)
+                tabInfo.relatedItems
+                    .filterIsInstance<StreamInfoItem>()
+                    .map { it.toCardItem() }
             }
         }
 

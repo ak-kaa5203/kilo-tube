@@ -147,6 +147,43 @@ object InnerTubeClient {
             }
         }
 
+    /**
+     * Fetches active live streams from the user's subscribed channels (FEsubscriptions).
+     * Peeks up to 2 continuation pages so we reliably discover who is currently live.
+     */
+    suspend fun fetchSubscribedLiveFeed(
+        session: AccountSession,
+        continuationToken: String? = null
+    ): Result<PagedHomeFeed> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val liveItems = mutableListOf<VideoCardItem>()
+                val seenIds = mutableSetOf<String>()
+                var token = continuationToken
+                var pagesFetched = 0
+
+                while (pagesFetched < 3) {
+                    val payload = JSONObject().put("context", buildContext()).apply {
+                        if (token.isNullOrBlank()) {
+                            put("browseId", "FEsubscriptions")
+                        } else {
+                            put("continuation", token)
+                        }
+                    }
+                    val root = post("browse", payload, session)
+                    val pageVideos = mutableListOf<VideoCardItem>()
+                    collectVideoRenderers(root, pageVideos, seenIds)
+                    liveItems.addAll(pageVideos.filter { it.isLive })
+                    token = findContinuationToken(root)
+                    pagesFetched++
+                    if (liveItems.size >= 8 || token.isNullOrBlank()) break
+                }
+
+                Log.d(TAG, "fetchSubscribedLiveFeed -> ${liveItems.size} live from subscriptions ($pagesFetched pages)")
+                PagedHomeFeed(items = liveItems, continuationToken = token)
+            }
+        }
+
     suspend fun fetchLiveFeed(
         session: AccountSession,
         continuationToken: String? = null
@@ -171,6 +208,228 @@ object InnerTubeClient {
                 PagedHomeFeed(items = finalItems, continuationToken = nextToken)
             }
         }
+
+    /**
+     * Generic authenticated InnerTube hub loader for official YouTube algorithmic pages:
+     * - FEtrending (Trending)
+     * - UC-9-kyTW8ZkZNDHQJ6FgpwQ (Music Hub)
+     * - UCOpNcN46UbXVtpKMrmU4Abg (Gaming Hub)
+     * - FEpodcasts_destination (Podcasts Hub)
+     */
+    suspend fun fetchHubFeed(
+        session: AccountSession,
+        browseId: String,
+        continuationToken: String? = null
+    ): Result<PagedHomeFeed> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().put("context", buildContext()).apply {
+                    if (continuationToken.isNullOrBlank()) {
+                        put("browseId", browseId)
+                    } else {
+                        put("continuation", continuationToken)
+                    }
+                }
+                val root = post("browse", payload, session)
+                val videos = mutableListOf<VideoCardItem>()
+                val seenIds = mutableSetOf<String>()
+                collectVideoRenderers(root, videos, seenIds)
+                val nextToken = findContinuationToken(root)
+                if (videos.isEmpty() && continuationToken.isNullOrBlank()) {
+                    throw IllegalStateException("Hub $browseId kosong")
+                }
+                Log.d(TAG, "fetchHubFeed($browseId) -> ${videos.size} items, hasNext=${nextToken != null}")
+                PagedHomeFeed(items = videos, continuationToken = nextToken)
+            }
+        }
+
+    /**
+     * Fetches personalized topic feed by matching YouTube's live Home chip bar
+     * (e.g., "Teknologi", "Tech", "Gadgets") inside FEwhat_to_watch.
+     */
+    suspend fun fetchHomeChipTopicFeed(
+        session: AccountSession,
+        keywords: List<String>
+    ): Result<PagedHomeFeed> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val homePayload = JSONObject()
+                    .put("context", buildContext())
+                    .put("browseId", "FEwhat_to_watch")
+                val homeRoot = post("browse", homePayload, session)
+                val chipToken = findChipContinuationToken(homeRoot, keywords)
+                    ?: throw IllegalStateException("Chip topik tidak ditemukan")
+                val topicPayload = JSONObject()
+                    .put("context", buildContext())
+                    .put("continuation", chipToken)
+                val topicRoot = post("browse", topicPayload, session)
+                val videos = mutableListOf<VideoCardItem>()
+                val seenIds = mutableSetOf<String>()
+                collectVideoRenderers(topicRoot, videos, seenIds)
+                val nextToken = findContinuationToken(topicRoot)
+                if (videos.isEmpty()) throw IllegalStateException("Topic chip kosong")
+                Log.d(TAG, "fetchHomeChipTopicFeed($keywords) -> ${videos.size} items, hasNext=${nextToken != null}")
+                PagedHomeFeed(items = videos, continuationToken = nextToken)
+            }
+        }
+
+    /**
+     * Fetches personalized Shorts straight from the logged-in account's Home reel shelves
+     * and continuation pages (true YouTube Shorts recommendation algorithm!).
+     */
+    suspend fun fetchPersonalizedShorts(
+        session: AccountSession,
+        continuationToken: String? = null
+    ): Result<PagedHomeFeed> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().put("context", buildContext()).apply {
+                    if (continuationToken.isNullOrBlank()) {
+                        put("browseId", "FEwhat_to_watch")
+                    } else {
+                        put("continuation", continuationToken)
+                    }
+                }
+                val root = post("browse", payload, session)
+                val shorts = mutableListOf<VideoCardItem>()
+                val seenIds = mutableSetOf<String>()
+                collectShortsRenderers(root, shorts, seenIds)
+                var nextToken = findContinuationToken(root)
+
+                // If first page didn't have enough Shorts shelves, peek one continuation page automatically
+                if (shorts.size < 10 && !nextToken.isNullOrBlank()) {
+                    runCatching {
+                        val morePayload = JSONObject()
+                            .put("context", buildContext())
+                            .put("continuation", nextToken)
+                        val moreRoot = post("browse", morePayload, session)
+                        collectShortsRenderers(moreRoot, shorts, seenIds)
+                        nextToken = findContinuationToken(moreRoot)
+                    }
+                }
+
+                Log.d(TAG, "fetchPersonalizedShorts -> ${shorts.size} shorts, hasNext=${nextToken != null}")
+                PagedHomeFeed(items = shorts, continuationToken = nextToken)
+            }
+        }
+
+    private fun findChipContinuationToken(node: Any?, keywords: List<String>): String? {
+        when (node) {
+            is JSONObject -> {
+                if (node.has("chipCloudChipRenderer")) {
+                    val chip = node.optJSONObject("chipCloudChipRenderer")
+                    val label = readRunsText(chip?.optJSONObject("text")).lowercase()
+                    if (label.isNotBlank() && keywords.any { label.contains(it.lowercase()) }) {
+                        val token = chip?.optJSONObject("navigationEndpoint")
+                            ?.optJSONObject("continuationCommand")
+                            ?.optString("token")
+                            ?.takeIf { it.isNotBlank() }
+                        if (token != null) return token
+                    }
+                    return null
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (k.contains("adSlot", ignoreCase = true)) continue
+                    val found = findChipContinuationToken(node.opt(k), keywords)
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findChipContinuationToken(node.opt(i), keywords)
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
+    private fun collectShortsRenderers(
+        node: Any?,
+        out: MutableList<VideoCardItem>,
+        seenIds: MutableSet<String>
+    ) {
+        when (node) {
+            is JSONObject -> {
+                if (node.has("reelItemRenderer")) {
+                    parseReelItemRenderer(node.optJSONObject("reelItemRenderer"))?.let { item ->
+                        if (seenIds.add(item.url)) out.add(item)
+                    }
+                    return
+                }
+                if (node.has("shortsLockupViewModel")) {
+                    parseShortsLockupViewModel(node.optJSONObject("shortsLockupViewModel"))?.let { item ->
+                        if (seenIds.add(item.url)) out.add(item)
+                    }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (key.contains("adSlot", ignoreCase = true)) continue
+                    collectShortsRenderers(node.opt(key), out, seenIds)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectShortsRenderers(node.opt(i), out, seenIds)
+                }
+            }
+        }
+    }
+
+    private fun parseReelItemRenderer(rr: JSONObject?): VideoCardItem? {
+        if (rr == null) return null
+        val videoId = rr.optString("videoId").takeIf { it.length == 11 } ?: return null
+        val title = readRunsText(rr.optJSONObject("headline")).ifBlank { "Short" }
+        val viewsText = readRunsText(rr.optJSONObject("viewCountText"))
+        val thumb = pickLargestThumbnail(rr.optJSONObject("thumbnail"))
+        return VideoCardItem(
+            url = "https://www.youtube.com/shorts/$videoId",
+            title = title,
+            uploaderName = "YouTube Shorts",
+            uploaderAvatarUrl = null,
+            thumbnailUrl = thumb,
+            durationSeconds = 0L,
+            viewCount = parseCompactCount(viewsText),
+            uploadDate = null,
+            isLive = false
+        )
+    }
+
+    private fun parseShortsLockupViewModel(vm: JSONObject?): VideoCardItem? {
+        if (vm == null) return null
+        val videoId = vm.optJSONObject("onTap")
+            ?.optJSONObject("innertubeCommand")
+            ?.optJSONObject("reelWatchEndpoint")
+            ?.optString("videoId")
+            ?.takeIf { it.length == 11 }
+            ?: vm.optString("entityId").substringAfterLast("shorts-shelf-item-", "").takeIf { it.length == 11 }
+            ?: return null
+
+        val overlay = vm.optJSONObject("overlayMetadata")
+        val primaryTitle = overlay?.optJSONObject("primaryText")?.optString("content").orEmpty()
+        val secondaryViews = overlay?.optJSONObject("secondaryText")?.optString("content").orEmpty()
+        val title = primaryTitle.ifBlank { vm.optString("accessibilityText").substringBefore(",").trim() }
+            .ifBlank { "Short" }
+        val thumbSources = vm.optJSONObject("thumbnail")?.optJSONArray("sources")
+            ?: vm.optJSONObject("thumbnailViewModel")?.optJSONObject("image")?.optJSONArray("sources")
+        val thumb = pickLargestFromArray(thumbSources)
+
+        return VideoCardItem(
+            url = "https://www.youtube.com/shorts/$videoId",
+            title = title,
+            uploaderName = "YouTube Shorts",
+            uploaderAvatarUrl = null,
+            thumbnailUrl = thumb,
+            durationSeconds = 0L,
+            viewCount = parseCompactCount(secondaryViews),
+            uploadDate = null,
+            isLive = false
+        )
+    }
 
     suspend fun fetchPlaylistVideos(
         session: AccountSession,
@@ -599,6 +858,34 @@ object InnerTubeClient {
         }
     }
 
+    suspend fun likeVideo(
+        session: AccountSession,
+        videoId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("context", buildContext())
+                .put("target", JSONObject().put("videoId", videoId))
+            post("like/like", payload, session)
+            Log.d(TAG, "likeVideo($videoId) -> OK")
+            Unit
+        }
+    }
+
+    suspend fun dislikeVideo(
+        session: AccountSession,
+        videoId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("context", buildContext())
+                .put("target", JSONObject().put("videoId", videoId))
+            post("like/dislike", payload, session)
+            Log.d(TAG, "dislikeVideo($videoId) -> OK")
+            Unit
+        }
+    }
+
     suspend fun removeLike(
         session: AccountSession,
         videoId: String
@@ -611,6 +898,101 @@ object InnerTubeClient {
             Log.d(TAG, "removeLike($videoId) -> OK")
             Unit
         }
+    }
+
+    suspend fun subscribeChannel(
+        session: AccountSession,
+        channelId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("context", buildContext())
+                .put("channelIds", JSONArray().put(channelId))
+                .put("params", "EgIIAhgA")
+            post("subscription/subscribe", payload, session)
+            Log.d(TAG, "subscribeChannel($channelId) -> OK")
+            Unit
+        }
+    }
+
+    suspend fun unsubscribeChannel(
+        session: AccountSession,
+        channelId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("context", buildContext())
+                .put("channelIds", JSONArray().put(channelId))
+            post("subscription/unsubscribe", payload, session)
+            Log.d(TAG, "unsubscribeChannel($channelId) -> OK")
+            Unit
+        }
+    }
+
+    /**
+     * Posts a top-level comment on a YouTube video/Short using the signed-in account.
+     * Fetches createCommentParams from the `next` endpoint automatically.
+     */
+    suspend fun postComment(
+        session: AccountSession,
+        videoId: String,
+        commentText: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val clean = commentText.trim()
+            if (clean.isEmpty()) throw IllegalArgumentException("Komentar tidak boleh kosong")
+            val nextPayload = JSONObject()
+                .put("context", buildContext())
+                .put("videoId", videoId)
+            val nextRoot = post("next", nextPayload, session)
+            val contToken = findStringByKey(nextRoot, "createCommentParams")
+                ?: findStringByKey(
+                    findObjectByKey(nextRoot, "createCommentEndpoint"),
+                    "createCommentParams"
+                )
+            // Fallback: request the comments continuation section if params weren't on page 1
+            val finalParams = contToken ?: run {
+                val commentsSectionToken = findCommentSectionToken(nextRoot)
+                if (commentsSectionToken != null) {
+                    val cRoot = post(
+                        "next",
+                        JSONObject().put("context", buildContext()).put("continuation", commentsSectionToken),
+                        session
+                    )
+                    findStringByKey(cRoot, "createCommentParams")
+                } else null
+            } ?: throw IllegalStateException("Token komentar tidak tersedia untuk video ini")
+
+            val payload = JSONObject()
+                .put("context", buildContext())
+                .put("createCommentParams", finalParams)
+                .put("commentText", clean)
+            post("comment/create_comment", payload, session)
+            Log.d(TAG, "postComment($videoId) -> OK")
+            Unit
+        }
+    }
+
+    private fun findCommentSectionToken(node: Any?): String? {
+        when (node) {
+            is JSONObject -> {
+                if (node.optString("targetId") == "comments-section") {
+                    return findContinuationToken(node)
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val found = findCommentSectionToken(node.opt(keys.next()))
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findCommentSectionToken(node.opt(i))
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
     }
 
     private fun extractChannelUrl(textObj: JSONObject?): String? {

@@ -10,6 +10,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import com.kilotube.app.data.AppThemeMode
 
 private val KiloDarkColorScheme = darkColorScheme(
     primary = Color(0xFFFF4D5E),
@@ -23,6 +24,20 @@ private val KiloDarkColorScheme = darkColorScheme(
     onBackground = Color(0xFFF3F3F7),
     onSurface = Color(0xFFF3F3F7),
     onSurfaceVariant = Color(0xFFAAAAAE)
+)
+
+private val KiloOledColorScheme = darkColorScheme(
+    primary = Color(0xFFFF4D5E),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF3E1015),
+    onPrimaryContainer = Color(0xFFFFDADE),
+    secondary = Color(0xFFE5B8BE),
+    background = Color(0xFF000000),
+    surface = Color(0xFF000000),
+    surfaceVariant = Color(0xFF121216),
+    onBackground = Color(0xFFF7F7FA),
+    onSurface = Color(0xFFF7F7FA),
+    onSurfaceVariant = Color(0xFF9C9CA4)
 )
 
 private val KiloLightColorScheme = lightColorScheme(
@@ -40,17 +55,29 @@ private val KiloLightColorScheme = lightColorScheme(
 
 @Composable
 fun KiloTubeTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     dynamicColor: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val systemDark = isSystemInDarkTheme()
+    val colorScheme = when (themeMode) {
+        AppThemeMode.OLED -> KiloOledColorScheme
+        AppThemeMode.DARK -> {
+            if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                dynamicDarkColorScheme(LocalContext.current)
+            } else KiloDarkColorScheme
         }
-        darkTheme -> KiloDarkColorScheme
-        else -> KiloLightColorScheme
+        AppThemeMode.LIGHT -> {
+            if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                dynamicLightColorScheme(LocalContext.current)
+            } else KiloLightColorScheme
+        }
+        AppThemeMode.SYSTEM -> {
+            if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val context = LocalContext.current
+                if (systemDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            } else if (systemDark) KiloDarkColorScheme else KiloLightColorScheme
+        }
     }
 
     MaterialTheme(

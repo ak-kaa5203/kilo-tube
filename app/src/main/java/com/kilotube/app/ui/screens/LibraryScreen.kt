@@ -1,7 +1,6 @@
 package com.kilotube.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -11,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import com.kilotube.app.ui.theme.KiloMotion
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -38,11 +38,18 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Subscriptions
+import androidx.compose.ui.platform.LocalContext
+import com.kilotube.app.data.OfflineDownloadsManager
+import com.kilotube.app.data.OfflineMediaItem
+import com.kilotube.app.data.VideoPlayerController
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.VideoLibrary
@@ -96,11 +103,13 @@ import com.kilotube.app.data.SessionManager
 import com.kilotube.app.data.VideoCardItem
 import com.kilotube.app.data.YouTubeExtrasApi
 import com.kilotube.app.data.localizedLabel
+import com.kilotube.app.ui.components.AnimatedGearIcon
 import com.kilotube.app.ui.components.AnimatedLanguageIcon
 import com.kilotube.app.ui.components.AnimatedLockIcon
 import com.kilotube.app.ui.components.AnimatedPlusIcon
 import com.kilotube.app.ui.components.AnimatedPopIcon
 import com.kilotube.app.ui.components.AnimatedRefreshIcon
+import com.kilotube.app.ui.components.AppSettingsSheet
 import com.kilotube.app.ui.components.CompactVideoRow
 import com.kilotube.app.ui.components.DeletePlaylistConfirmDialog
 import com.kilotube.app.ui.components.LanguagePickerSheet
@@ -128,6 +137,7 @@ fun LibraryScreen(
     // Management dialogs/sheets state
     var showCreateDialog by remember { mutableStateOf(false) }
     var showLanguageSheet by remember { mutableStateOf(false) }
+    var showAppSettingsSheet by remember { mutableStateOf(false) }
     var editingPlaylist by remember { mutableStateOf<PlaylistCardItem?>(null) }
     var deletingPlaylist by remember { mutableStateOf<PlaylistCardItem?>(null) }
     var menuPlaylist by remember { mutableStateOf<PlaylistCardItem?>(null) }
@@ -135,6 +145,24 @@ fun LibraryScreen(
     var saveVideoTarget by remember { mutableStateOf<VideoCardItem?>(null) }
     var dialogBusy by remember { mutableStateOf(false) }
     var dialogError by remember { mutableStateOf<String?>(null) }
+
+    val context = LocalContext.current
+    var offlineItems by remember { mutableStateOf<List<OfflineMediaItem>>(emptyList()) }
+    var offlineLoading by remember { mutableStateOf(false) }
+
+    fun refreshOffline() {
+        scope.launch {
+            offlineLoading = true
+            offlineItems = OfflineDownloadsManager.listDownloads(context)
+            offlineLoading = false
+        }
+    }
+
+    LaunchedEffect(libState.selectedTab) {
+        if (libState.selectedTab == LibraryTab.DOWNLOADS) {
+            refreshOffline()
+        }
+    }
 
     // Per-tab independent scroll state so switching tabs never jumps scroll
     val listState = key(libState.selectedTab) { rememberLazyListState() }
@@ -215,6 +243,13 @@ fun LibraryScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showAppSettingsSheet = true }) {
+                        AnimatedGearIcon(
+                            rotated = showAppSettingsSheet,
+                            contentDescription = s.appSettings,
+                            size = 21.dp
+                        )
+                    }
                     IconButton(onClick = { showLanguageSheet = true }) {
                         AnimatedLanguageIcon(
                             trigger = currentLang,
@@ -239,8 +274,10 @@ fun LibraryScreen(
         floatingActionButton = {
             AnimatedVisibility(
                 visible = session.isLoggedIn && libState.selectedTab == LibraryTab.PLAYLISTS,
-                enter = fadeIn() + scaleIn(),
-                exit = fadeOut() + scaleOut()
+                enter = fadeIn(tween(340, easing = KiloMotion.Enter)) +
+                    scaleIn(tween(380, easing = KiloMotion.Enter), initialScale = 0.85f),
+                exit = fadeOut(tween(260, easing = KiloMotion.Exit)) +
+                    scaleOut(tween(300, easing = KiloMotion.Exit), targetScale = 0.85f)
             ) {
                 ExtendedFloatingActionButton(
                     expanded = fabExpanded,
@@ -425,6 +462,7 @@ fun LibraryScreen(
                         LibraryTab.LIKED -> Icons.Rounded.ThumbUp
                         LibraryTab.PLAYLISTS -> Icons.AutoMirrored.Rounded.PlaylistPlay
                         LibraryTab.SUBSCRIPTIONS -> Icons.Rounded.Subscriptions
+                        LibraryTab.DOWNLOADS -> Icons.Rounded.DownloadDone
                     }
                     FilterChip(
                         selected = selected,
@@ -449,18 +487,135 @@ fun LibraryScreen(
             }
 
             PullToRefreshBox(
-                isRefreshing = libState.isRefreshing,
-                onRefresh = { LibraryStore.ensureLoaded(session, forceRefresh = true) },
+                isRefreshing = if (libState.selectedTab == LibraryTab.DOWNLOADS) offlineLoading else libState.isRefreshing,
+                onRefresh = {
+                    if (libState.selectedTab == LibraryTab.DOWNLOADS) {
+                        refreshOffline()
+                    } else {
+                        LibraryStore.ensureLoaded(session, forceRefresh = true)
+                    }
+                },
                 modifier = Modifier.fillMaxSize()
             ) {
+                val isDownloadsTab = libState.selectedTab == LibraryTab.DOWNLOADS
                 val isPlaylistTab = libState.selectedTab == LibraryTab.PLAYLISTS
-                val isEmpty = if (isPlaylistTab) {
-                    libState.playlists.isEmpty()
-                } else {
-                    libState.currentVideos.isEmpty()
+                val isEmpty = when {
+                    isDownloadsTab -> offlineItems.isEmpty()
+                    isPlaylistTab -> libState.playlists.isEmpty()
+                    else -> libState.currentVideos.isEmpty()
                 }
 
                 when {
+                    isDownloadsTab && offlineLoading && isEmpty -> {
+                        LibraryShimmerSkeleton()
+                    }
+
+                    isDownloadsTab && isEmpty -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DownloadDone,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(48.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = when (currentLang.code) {
+                                        "en" -> "No offline files yet"
+                                        "ja" -> "オフラインファイルはまだありません"
+                                        else -> "Belum ada file offline"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = when (currentLang.code) {
+                                        "en" -> "Download videos or audio from the Player to watch offline."
+                                        "ja" -> "プレーヤーからダウンロードするとオフラインで再生できます。"
+                                        else -> "Unduh video atau audio dari Player untuk memutarnya tanpa internet."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+
+                    isDownloadsTab -> {
+                        LazyColumn(
+                            contentPadding = PaddingValues(top = 6.dp, bottom = 84.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(offlineItems, key = { it.id }) { dl ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { VideoPlayerController.openLocalMedia(dl) }
+                                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = if (dl.isAudio) Icons.Rounded.AudioFile else Icons.Rounded.PlayCircleOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = dl.title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${if (dl.isAudio) "Audio" else "Video"} • ${OfflineDownloadsManager.formatBytes(dl.sizeBytes)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                val ok = OfflineDownloadsManager.deleteDownload(context, dl)
+                                                if (ok) {
+                                                    offlineItems = offlineItems.filterNot { it.id == dl.id }
+                                                    snackbarHostState.showSnackbar("File dihapus")
+                                                } else {
+                                                    snackbarHostState.showSnackbar("Gagal menghapus file")
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Hapus",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     libState.isLoading && isEmpty -> {
                         LibraryShimmerSkeleton()
                     }
@@ -601,6 +756,9 @@ fun LibraryScreen(
 
     if (showLanguageSheet) {
         LanguagePickerSheet(onDismiss = { showLanguageSheet = false })
+    }
+    if (showAppSettingsSheet) {
+        AppSettingsSheet(onDismiss = { showAppSettingsSheet = false })
     }
 
     // Create Playlist Dialog
@@ -960,7 +1118,7 @@ private fun LibraryShimmerSkeleton() {
         initialValue = 0.25f,
         targetValue = 0.55f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1200, easing = KiloMotion.Standard),
             repeatMode = RepeatMode.Reverse
         ),
         label = "libSkeletonAlpha"

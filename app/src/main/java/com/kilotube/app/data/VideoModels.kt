@@ -70,6 +70,21 @@ data class SponsorSegment(
     val category: String
 )
 
+data class VideoChapter(
+    val title: String,
+    val startMs: Long,
+    val thumbnailUrl: String? = null
+)
+
+data class OfflineMediaItem(
+    val id: String,
+    val title: String,
+    val uriString: String,
+    val sizeBytes: Long,
+    val isAudio: Boolean,
+    val lastModifiedMs: Long
+)
+
 data class WaitingRoomInfo(
     val videoId: String,
     val status: String,
@@ -124,5 +139,6 @@ data class VideoDetail(
     val streamOptions: List<VideoStreamOption>,
     val audioTracks: List<AudioTrackOption>,
     val subtitles: List<SubtitleOption>,
+    val chapters: List<VideoChapter> = emptyList(),
     val relatedVideos: List<VideoCardItem>
 )

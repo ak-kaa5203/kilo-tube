@@ -67,7 +67,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.kilotube.app.data.AppLanguageManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Subscriptions
 import com.kilotube.app.data.FeedStore
+import com.kilotube.app.data.LiveFilterMode
+import com.kilotube.app.ui.theme.KiloMotion
 import com.kilotube.app.data.InnerTubeClient
 import com.kilotube.app.data.LibraryStore
 import com.kilotube.app.data.LocalAppStrings
@@ -78,6 +87,7 @@ import com.kilotube.app.ui.components.AnimatedLanguageIcon
 import com.kilotube.app.ui.components.AnimatedLiveDot
 import com.kilotube.app.ui.components.AnimatedLockIcon
 import com.kilotube.app.ui.components.AnimatedPopIcon
+import com.kilotube.app.ui.components.AppSettingsSheet
 import com.kilotube.app.ui.components.LanguagePickerSheet
 import com.kilotube.app.ui.components.ModePillSwitcher
 import com.kilotube.app.ui.components.VideoCard
@@ -86,6 +96,7 @@ import kotlinx.coroutines.launch
 private val GUEST_CATEGORIES = listOf(
     FeedStore.CATEGORY_TRENDING,
     FeedStore.CATEGORY_LIVE,
+    FeedStore.CATEGORY_NEW_TO_YOU,
     "Musik",
     "Gaming",
     "Tech",
@@ -112,6 +123,7 @@ fun HomeScreen(
     val categories = if (session.isLoggedIn) LOGGED_IN_CATEGORIES else GUEST_CATEGORIES
     var showAccountSheet by remember { mutableStateOf(false) }
     var showLanguageSheet by remember { mutableStateOf(false) }
+    var showAppSettingsSheet by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = feedState.scrollIndex,
@@ -274,18 +286,85 @@ fun HomeScreen(
                             FeedStore.selectHomeCategory(categoryKey, session)
                             scope.launch { listState.scrollToItem(0) }
                         },
-                        leadingIcon = if (isLiveChip) {
-                            {
-                                AnimatedLiveDot(
-                                    dotSize = 6.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color(0xFFFF3B30)
-                                )
+                        leadingIcon = when {
+                            isLiveChip -> {
+                                {
+                                    AnimatedLiveDot(
+                                        dotSize = 6.dp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color(0xFFFF3B30)
+                                    )
+                                }
                             }
-                        } else null,
+                            categoryKey == FeedStore.CATEGORY_NEW_TO_YOU -> {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Explore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                            else -> null
+                        },
                         label = {
                             Text(
                                 text = homeCategoryLabel(categoryKey, s),
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    )
+                }
+            }
+
+            // Sub-filter when Live tab is selected: Subscribed Channels vs Random Discovery
+            AnimatedVisibility(
+                visible = feedState.selectedCategory == FeedStore.CATEGORY_LIVE,
+                enter = fadeIn(tween(300, easing = KiloMotion.Enter)),
+                exit = fadeOut(tween(220, easing = KiloMotion.Exit))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = feedState.liveFilterMode == LiveFilterMode.SUBSCRIBED,
+                        onClick = {
+                            FeedStore.selectLiveFilter(LiveFilterMode.SUBSCRIBED, session)
+                            scope.launch { listState.scrollToItem(0) }
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Subscriptions,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = "Subscribe",
+                                fontWeight = if (feedState.liveFilterMode == LiveFilterMode.SUBSCRIBED) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    )
+                    FilterChip(
+                        selected = feedState.liveFilterMode == LiveFilterMode.RANDOM,
+                        onClick = {
+                            FeedStore.selectLiveFilter(LiveFilterMode.RANDOM, session)
+                            scope.launch { listState.scrollToItem(0) }
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Shuffle,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = "Random",
+                                fontWeight = if (feedState.liveFilterMode == LiveFilterMode.RANDOM) FontWeight.Bold else FontWeight.Normal
                             )
                         }
                     )
@@ -345,6 +424,50 @@ fun HomeScreen(
                                             Text(s.relogin)
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    feedState.currentVideos.isEmpty() && feedState.selectedCategory == FeedStore.CATEGORY_LIVE && feedState.liveFilterMode == LiveFilterMode.SUBSCRIBED -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = when (currentLang.code) {
+                                        "en" -> "No subscribed channels are live right now"
+                                        "ja" -> "現在ライブ中の登録チャンネルはありません"
+                                        else -> "Belum ada channel subscription yang live sekarang"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = when (currentLang.code) {
+                                        "en" -> "Try browsing Random live streams to discover something new."
+                                        "ja" -> "ランダムライブから新しい配信を探してみてください。"
+                                        else -> "Coba lihat tab Random untuk menemukan livestream lain."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(onClick = { FeedStore.selectLiveFilter(LiveFilterMode.RANDOM, session) }) {
+                                    Text(
+                                        when (currentLang.code) {
+                                            "en" -> "Explore Random Live"
+                                            "ja" -> "ランダムライブを見る"
+                                            else -> "Lihat Live Random"
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -459,6 +582,18 @@ fun HomeScreen(
                 OutlinedButton(
                     onClick = {
                         showAccountSheet = false
+                        showAppSettingsSheet = true
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(s.appSettings)
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        showAccountSheet = false
                         showLanguageSheet = true
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -531,5 +666,8 @@ fun HomeScreen(
 
     if (showLanguageSheet) {
         LanguagePickerSheet(onDismiss = { showLanguageSheet = false })
+    }
+    if (showAppSettingsSheet) {
+        AppSettingsSheet(onDismiss = { showAppSettingsSheet = false })
     }
 }

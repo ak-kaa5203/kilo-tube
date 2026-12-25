@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,11 +51,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.kilotube.app.data.AppLanguageManager
 import com.kilotube.app.data.ChannelDetail
 import com.kilotube.app.data.VideoCardItem
 import com.kilotube.app.data.YouTubeRepository
 import com.kilotube.app.data.formatCount
 import com.kilotube.app.ui.components.VideoCard
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateMapOf
+
+private val CHANNEL_TABS = listOf(
+    "videos" to "Video",
+    "shorts" to "Shorts",
+    "streams" to "Live"
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -67,19 +78,35 @@ fun ChannelScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var expandDesc by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableStateOf(0) }
+    var selectedTab by remember { mutableStateOf("videos") }
+    val tabVideos = remember { mutableStateMapOf<String, List<VideoCardItem>>() }
+    var tabLoading by remember { mutableStateOf(false) }
+    val currentLang by AppLanguageManager.language.collectAsState()
 
     LaunchedEffect(channelUrl, reloadNonce) {
         isLoading = true
         errorMessage = null
+        tabVideos.clear()
+        selectedTab = "videos"
         YouTubeRepository.getChannelDetail(channelUrl)
             .onSuccess {
                 detail = it
+                tabVideos["videos"] = it.videos
                 isLoading = false
             }
             .onFailure {
                 errorMessage = it.localizedMessage ?: "Gagal memuat channel"
                 isLoading = false
             }
+    }
+
+    LaunchedEffect(channelUrl, selectedTab) {
+        if (selectedTab == "videos" || tabVideos.containsKey(selectedTab) || detail == null) return@LaunchedEffect
+        tabLoading = true
+        YouTubeRepository.getChannelTabVideos(channelUrl, selectedTab)
+            .onSuccess { list -> tabVideos[selectedTab] = list }
+            .onFailure { tabVideos[selectedTab] = emptyList() }
+        tabLoading = false
     }
 
     Scaffold(
@@ -243,25 +270,61 @@ fun ChannelScreen(
 
                         Spacer(modifier = Modifier.height(14.dp))
                         HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
-                        Text(
-                            text = "Video terbaru",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(CHANNEL_TABS) { (key, defaultLabel) ->
+                                val label = when (key) {
+                                    "videos" -> when (currentLang.code) {
+                                        "en" -> "Videos"
+                                        "ja" -> "動画"
+                                        else -> "Video"
+                                    }
+                                    "streams" -> "Live"
+                                    else -> defaultLabel
+                                }
+                                FilterChip(
+                                    selected = selectedTab == key,
+                                    onClick = { selectedTab = key },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            fontWeight = if (selectedTab == key) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    }
+                                )
+                            }
+                        }
                     }
 
-                    if (ch.videos.isEmpty()) {
+                    val activeList = tabVideos[selectedTab].orEmpty()
+                    if (tabLoading && activeList.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 36.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator()
+                            }
+                        }
+                    } else if (activeList.isEmpty()) {
                         item {
                             Text(
-                                text = "Belum ada video yang bisa dimuat dari channel ini.",
+                                text = when (currentLang.code) {
+                                    "en" -> "No items available in this tab yet."
+                                    "ja" -> "このタブにはまだコンテンツがありません。"
+                                    else -> "Belum ada konten pada tab ini."
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 20.dp)
                             )
                         }
                     } else {
-                        items(ch.videos, key = { it.url }) { video ->
+                        items(activeList, key = { it.url }) { video ->
                             VideoCard(
                                 item = video,
                                 onClick = { onVideoClick(video) }

@@ -21,7 +21,12 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.layout.width
+import com.kilotube.app.data.VideoPlayerController
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -306,6 +311,31 @@ fun PlaylistScreen(
                         contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Button(
+                                    onClick = { VideoPlayerController.openQueue(videos, startIndex = 0, shuffle = false) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(s.play)
+                                }
+                                OutlinedButton(
+                                    onClick = { VideoPlayerController.openQueue(videos, startIndex = 0, shuffle = true) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Acak")
+                                }
+                            }
+                        }
                         items(videos, key = { it.url }) { item ->
                             CompactVideoRow(
                                 item = item,

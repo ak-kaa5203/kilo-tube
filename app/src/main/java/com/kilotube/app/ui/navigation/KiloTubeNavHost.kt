@@ -1,9 +1,21 @@
 package com.kilotube.app.ui.navigation
 
 import android.net.Uri
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.unit.dp
+import com.kilotube.app.data.AppSettingsManager
+import com.kilotube.app.ui.theme.KiloMotion
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -56,14 +68,45 @@ fun KiloTubeNavHost(activity: MainActivity) {
         VideoPlayerController.openVideo(url, preview = null)
     }
 
+    val appSettings by AppSettingsManager.settings.collectAsState()
+    val playerOverlayOpen = videoState.activeUrl != null && (videoState.isExpanded || isInPip)
+    val bgBlurRadius by animateDpAsState(
+        targetValue = if (playerOverlayOpen && appSettings.motionBlurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 8.dp else 0.dp,
+        animationSpec = tween(durationMillis = 420, easing = KiloMotion.Standard),
+        label = "bgMotionBlur"
+    )
     val showVideoMini = videoState.activeUrl != null && !videoState.isExpanded && !isInPip
 
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && bgBlurRadius > 0.dp) {
+                        Modifier.blur(bgBlurRadius, BlurredEdgeTreatment.Rectangle)
+                    } else Modifier
+                )
+        ) {
             Box(modifier = Modifier.weight(1f)) {
                 NavHost(
                     navController = navController,
-                    startDestination = Routes.HOME
+                    startDestination = Routes.HOME,
+                    enterTransition = {
+                        fadeIn(tween(380, easing = KiloMotion.Enter)) +
+                            slideInHorizontally(tween(420, easing = KiloMotion.Enter)) { (it * 0.14f).toInt() }
+                    },
+                    exitTransition = {
+                        fadeOut(tween(300, easing = KiloMotion.Exit)) +
+                            slideOutHorizontally(tween(380, easing = KiloMotion.Exit)) { -(it * 0.08f).toInt() }
+                    },
+                    popEnterTransition = {
+                        fadeIn(tween(360, easing = KiloMotion.Enter)) +
+                            slideInHorizontally(tween(400, easing = KiloMotion.Enter)) { -(it * 0.08f).toInt() }
+                    },
+                    popExitTransition = {
+                        fadeOut(tween(300, easing = KiloMotion.Exit)) +
+                            slideOutHorizontally(tween(380, easing = KiloMotion.Exit)) { (it * 0.14f).toInt() }
+                    }
                 ) {
                     composable(Routes.HOME) {
                         HomeScreen(
@@ -170,8 +213,10 @@ fun KiloTubeNavHost(activity: MainActivity) {
         // Persistent video overlay: Home/Shorts/Search stay alive underneath — NEVER refreshes on return!
         AnimatedVisibility(
             visible = videoState.activeUrl != null && (videoState.isExpanded || isInPip),
-            enter = slideInVertically { it },
-            exit = slideOutVertically { it }
+            enter = slideInVertically(tween(480, easing = KiloMotion.Enter)) { it } +
+                fadeIn(tween(320, easing = KiloMotion.Enter)),
+            exit = slideOutVertically(tween(400, easing = KiloMotion.Exit)) { it } +
+                fadeOut(tween(280, easing = KiloMotion.Exit))
         ) {
             PlayerScreen(
                 activity = activity,

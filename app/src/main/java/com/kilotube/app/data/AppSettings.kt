@@ -1,0 +1,190 @@
+package com.kilotube.app.data
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+enum class AppThemeMode(val prefValue: String) {
+    SYSTEM("system"),
+    DARK("dark"),
+    OLED("oled"),
+    LIGHT("light");
+
+    companion object {
+        fun fromPref(value: String?): AppThemeMode =
+            entries.firstOrNull { it.prefValue == value } ?: SYSTEM
+    }
+}
+
+val ALL_SPONSOR_CATEGORIES = listOf(
+    "sponsor" to "Sponsor",
+    "intro" to "Intro",
+    "outro" to "Outro",
+    "selfpromo" to "Promosi",
+    "interaction" to "Ajakan Subscribe",
+    "music_offtopic" to "Non-musik"
+)
+
+val DEFAULT_SPONSOR_CATEGORIES: Set<String> = ALL_SPONSOR_CATEGORIES.map { it.first }.toSet()
+
+enum class EqPreset(val index: Int, val label: String) {
+    FLAT(0, "Normal"),
+    BASS(1, "Bass"),
+    VOCAL(2, "Vokal"),
+    TREBLE(3, "Treble"),
+    PODCAST(4, "Podcast");
+
+    companion object {
+        fun fromIndex(idx: Int): EqPreset = entries.firstOrNull { it.index == idx } ?: FLAT
+    }
+}
+
+data class AppSettings(
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val defaultQuality: Int = 720,
+    val sponsorBlockEnabled: Boolean = true,
+    val sponsorCategories: Set<String> = DEFAULT_SPONSOR_CATEGORIES,
+    val autoOpenLiveChat: Boolean = true,
+    val autoPlayNext: Boolean = true,
+    val ambientModeEnabled: Boolean = true,
+    val motionBlurEnabled: Boolean = true,
+    val autoPipEnabled: Boolean = true,
+    val liveAlertsEnabled: Boolean = false,
+    val subtitleScale: Float = 1.0f,
+    val subtitleBgOpacity: Float = 0.65f,
+    val audioBoostDb: Int = 0, // gain in mB (0, 300, 600, 900)
+    val eqPreset: Int = EqPreset.FLAT.index
+)
+
+object AppSettingsManager {
+    private const val PREFS_NAME = "kilotube_app_prefs"
+    private const val KEY_THEME = "pref_theme_mode"
+    private const val KEY_QUALITY = "pref_default_quality"
+    private const val KEY_SPONSORBLOCK = "pref_sponsorblock_enabled"
+    private const val KEY_SPONSOR_CATS = "pref_sponsorblock_categories"
+    private const val KEY_AUTO_CHAT = "pref_auto_open_live_chat"
+    private const val KEY_AUTO_PLAY = "pref_auto_play_next"
+    private const val KEY_AMBIENT = "pref_ambient_mode_enabled"
+    private const val KEY_MOTION_BLUR = "pref_motion_blur_enabled"
+    private const val KEY_AUTO_PIP = "pref_auto_pip_enabled"
+    private const val KEY_LIVE_ALERTS = "pref_live_alerts_enabled"
+    private const val KEY_SUB_SCALE = "pref_subtitle_scale"
+    private const val KEY_SUB_BG_ALPHA = "pref_subtitle_bg_opacity"
+    private const val KEY_AUDIO_BOOST = "pref_audio_boost_mb"
+    private const val KEY_EQ_PRESET = "pref_eq_preset"
+
+    private lateinit var appContext: Context
+    private val _settings = MutableStateFlow(AppSettings())
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedCats = prefs.getStringSet(KEY_SPONSOR_CATS, null)
+            ?.toSet()
+            ?.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_SPONSOR_CATEGORIES
+        _settings.value = AppSettings(
+            themeMode = AppThemeMode.fromPref(prefs.getString(KEY_THEME, AppThemeMode.SYSTEM.prefValue)),
+            defaultQuality = prefs.getInt(KEY_QUALITY, 720),
+            sponsorBlockEnabled = prefs.getBoolean(KEY_SPONSORBLOCK, true),
+            sponsorCategories = savedCats,
+            autoOpenLiveChat = prefs.getBoolean(KEY_AUTO_CHAT, true),
+            autoPlayNext = prefs.getBoolean(KEY_AUTO_PLAY, true),
+            ambientModeEnabled = prefs.getBoolean(KEY_AMBIENT, true),
+            motionBlurEnabled = prefs.getBoolean(KEY_MOTION_BLUR, true),
+            autoPipEnabled = prefs.getBoolean(KEY_AUTO_PIP, true),
+            liveAlertsEnabled = prefs.getBoolean(KEY_LIVE_ALERTS, false),
+            subtitleScale = prefs.getFloat(KEY_SUB_SCALE, 1.0f).coerceIn(0.75f, 1.6f),
+            subtitleBgOpacity = prefs.getFloat(KEY_SUB_BG_ALPHA, 0.65f).coerceIn(0f, 1f),
+            audioBoostDb = prefs.getInt(KEY_AUDIO_BOOST, 0).coerceIn(0, 1200),
+            eqPreset = prefs.getInt(KEY_EQ_PRESET, EqPreset.FLAT.index)
+        )
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        _settings.update { it.copy(themeMode = mode) }
+        save { putString(KEY_THEME, mode.prefValue) }
+    }
+
+    fun setDefaultQuality(height: Int) {
+        _settings.update { it.copy(defaultQuality = height) }
+        save { putInt(KEY_QUALITY, height) }
+    }
+
+    fun setSponsorBlockEnabled(enabled: Boolean) {
+        _settings.update { it.copy(sponsorBlockEnabled = enabled) }
+        save { putBoolean(KEY_SPONSORBLOCK, enabled) }
+    }
+
+    fun toggleSponsorCategory(category: String) {
+        val current = _settings.value.sponsorCategories
+        val next = if (category in current) current - category else current + category
+        _settings.update { it.copy(sponsorCategories = next) }
+        save { putStringSet(KEY_SPONSOR_CATS, next) }
+    }
+
+    fun setAutoOpenLiveChat(enabled: Boolean) {
+        _settings.update { it.copy(autoOpenLiveChat = enabled) }
+        save { putBoolean(KEY_AUTO_CHAT, enabled) }
+    }
+
+    fun setAutoPlayNext(enabled: Boolean) {
+        _settings.update { it.copy(autoPlayNext = enabled) }
+        save { putBoolean(KEY_AUTO_PLAY, enabled) }
+    }
+
+    fun setAmbientModeEnabled(enabled: Boolean) {
+        _settings.update { it.copy(ambientModeEnabled = enabled) }
+        save { putBoolean(KEY_AMBIENT, enabled) }
+    }
+
+    fun setMotionBlurEnabled(enabled: Boolean) {
+        _settings.update { it.copy(motionBlurEnabled = enabled) }
+        save { putBoolean(KEY_MOTION_BLUR, enabled) }
+    }
+
+    fun setAutoPipEnabled(enabled: Boolean) {
+        _settings.update { it.copy(autoPipEnabled = enabled) }
+        save { putBoolean(KEY_AUTO_PIP, enabled) }
+    }
+
+    fun setLiveAlertsEnabled(enabled: Boolean) {
+        _settings.update { it.copy(liveAlertsEnabled = enabled) }
+        save { putBoolean(KEY_LIVE_ALERTS, enabled) }
+        if (::appContext.isInitialized) {
+            if (enabled) LiveAlertJobService.schedule(appContext)
+            else LiveAlertJobService.cancel(appContext)
+        }
+    }
+
+    fun setSubtitleScale(scale: Float) {
+        val clamped = scale.coerceIn(0.75f, 1.6f)
+        _settings.update { it.copy(subtitleScale = clamped) }
+        save { putFloat(KEY_SUB_SCALE, clamped) }
+    }
+
+    fun setSubtitleBgOpacity(alpha: Float) {
+        val clamped = alpha.coerceIn(0f, 1f)
+        _settings.update { it.copy(subtitleBgOpacity = clamped) }
+        save { putFloat(KEY_SUB_BG_ALPHA, clamped) }
+    }
+
+    fun setAudioBoostDb(gainMb: Int) {
+        val clamped = gainMb.coerceIn(0, 1200)
+        _settings.update { it.copy(audioBoostDb = clamped) }
+        save { putInt(KEY_AUDIO_BOOST, clamped) }
+    }
+
+    fun setEqPreset(presetIndex: Int) {
+        _settings.update { it.copy(eqPreset = presetIndex) }
+        save { putInt(KEY_EQ_PRESET, presetIndex) }
+    }
+
+    private fun save(block: android.content.SharedPreferences.Editor.() -> Unit) {
+        if (!::appContext.isInitialized) return
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().apply(block).apply()
+    }
+}

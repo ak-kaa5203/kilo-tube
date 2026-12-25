@@ -437,6 +437,7 @@ fun LibraryTab.localizedLabel(s: AppStrings): String = when (this) {
     LibraryTab.LIKED -> s.libLiked
     LibraryTab.PLAYLISTS -> s.libPlaylists
     LibraryTab.SUBSCRIPTIONS -> s.libSubscriptions
+    LibraryTab.DOWNLOADS -> "Offline"
 }
 
 fun PlaylistPrivacy.localizedLabel(s: AppStrings): String = when (this) {
@@ -449,6 +450,11 @@ fun homeCategoryLabel(categoryKey: String, s: AppStrings): String = when (catego
     FeedStore.CATEGORY_PERSONAL -> s.catForYou
     FeedStore.CATEGORY_TRENDING -> s.catTrending
     FeedStore.CATEGORY_LIVE -> s.catLive
+    FeedStore.CATEGORY_NEW_TO_YOU -> when (s) {
+        ID_STRINGS -> "Baru Untukmu"
+        JA_STRINGS -> "新しい発見"
+        else -> "New to you"
+    }
     "Musik" -> s.catMusic
     "Gaming" -> s.catGaming
     "Tech" -> s.catTech

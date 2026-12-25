@@ -10,8 +10,10 @@ import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import com.kilotube.app.ui.theme.KiloMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -38,7 +40,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -80,6 +86,7 @@ import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -148,6 +155,24 @@ import com.kilotube.app.ui.components.AnimatedGearIcon
 import com.kilotube.app.ui.components.AnimatedLiveDot
 import com.kilotube.app.ui.components.AnimatedPlayPauseIcon
 import com.kilotube.app.ui.components.AnimatedPopIcon
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material3.OutlinedTextField
+import com.kilotube.app.data.InnerTubeClient
+import androidx.media3.ui.CaptionStyleCompat
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.kilotube.app.data.AudioEffectsManager
+import com.kilotube.app.data.EqPreset
+import com.kilotube.app.data.VideoChapter
+import androidx.compose.material.icons.rounded.Tune
+import com.kilotube.app.data.AppSettingsManager
+import com.kilotube.app.ui.components.AppSettingsSheet
 import com.kilotube.app.ui.components.LanguagePickerSheet
 import com.kilotube.app.ui.components.SaveToPlaylistSheet
 import com.kilotube.app.data.YouTubeExtrasApi
@@ -190,6 +215,12 @@ fun PlayerScreen(
     var showLiveChat by remember { mutableStateOf(false) }
     var showSaveSheet by remember { mutableStateOf(false) }
     var showLanguageSheet by remember { mutableStateOf(false) }
+    var showAppSettingsSheet by remember { mutableStateOf(false) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var showDownloadSheet by remember { mutableStateOf(false) }
+    var showChaptersSheet by remember { mutableStateOf(false) }
+    var showAudioFxSheet by remember { mutableStateOf(false) }
+    val appSettings by AppSettingsManager.settings.collectAsState()
     val session by SessionManager.session.collectAsState()
     val s = LocalAppStrings.current
     val currentLang by AppLanguageManager.language.collectAsState()
@@ -238,18 +269,37 @@ fun PlayerScreen(
         autoOpenedLiveChatForUrl = null
     }
 
-    // Default behavior: automatically open Live Chat in portrait when opening an active livestream
-    LaunchedEffect(state.activeUrl, state.detail?.isLive, state.previewCard?.isLive, isFullscreen, state.isWaitingRoom) {
+    // Default behavior: automatically open Live Chat in portrait when enabled in AppSettings
+    LaunchedEffect(state.activeUrl, state.detail?.isLive, state.previewCard?.isLive, isFullscreen, state.isWaitingRoom, appSettings.autoOpenLiveChat) {
         val url = state.activeUrl ?: return@LaunchedEffect
         val isActiveLive = (state.detail?.isLive == true || state.previewCard?.isLive == true) && !state.isWaitingRoom
-        if (isActiveLive && !isFullscreen && autoOpenedLiveChatForUrl != url) {
+        if (appSettings.autoOpenLiveChat && isActiveLive && !isFullscreen && autoOpenedLiveChatForUrl != url) {
             autoOpenedLiveChatForUrl = url
             showLiveChat = true
         }
     }
 
-    LaunchedEffect(state.backgroundAudioEnabled, state.detail, state.isExpanded) {
+    LaunchedEffect(state.backgroundAudioEnabled, state.detail, state.isExpanded, state.isPlaying, appSettings.autoPipEnabled) {
         activity.pipEnabledForPlayer = state.isExpanded && !state.backgroundAudioEnabled && state.detail != null
+        activity.updatePipParams(state.isPlaying)
+    }
+
+    // Apply live Subtitle Styling (scale + background opacity) without rebuilding MediaSource
+    LaunchedEffect(playerViewRef, appSettings.subtitleScale, appSettings.subtitleBgOpacity) {
+        val subView = playerViewRef?.subtitleView ?: return@LaunchedEffect
+        val bgAlpha = (appSettings.subtitleBgOpacity * 255).toInt().coerceIn(0, 255)
+        val bgColor = android.graphics.Color.argb(bgAlpha, 0, 0, 0)
+        subView.setStyle(
+            CaptionStyleCompat(
+                android.graphics.Color.WHITE,
+                bgColor,
+                android.graphics.Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                android.graphics.Color.BLACK,
+                null
+            )
+        )
+        subView.setFractionalTextSize(0.0533f * appSettings.subtitleScale)
     }
 
     LaunchedEffect(isFullscreen) {
@@ -622,8 +672,8 @@ fun PlayerScreen(
             // Custom animated halo + equalizer wave loader
             androidx.compose.animation.AnimatedVisibility(
                 visible = state.isLoading || (state.isBuffering && state.playerError == null && state.errorMessage == null),
-                enter = fadeIn(),
-                exit = fadeOut()
+                enter = fadeIn(tween(320, easing = KiloMotion.Enter)),
+                exit = fadeOut(tween(260, easing = KiloMotion.Exit))
             ) {
                 VideoStageLoader(
                     label = if (state.isLoading) "Menyiapkan video..." else "Buffering..."
@@ -634,8 +684,8 @@ fun PlayerScreen(
             // Sleek custom Compose video controls overlay (zero clutter, zero duplicate pills)
             androidx.compose.animation.AnimatedVisibility(
                 visible = !isInPip && (controllerVisible || state.isEnded || state.isLoading || state.playerError != null || state.errorMessage != null),
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(320, easing = KiloMotion.Enter)),
+                exit = fadeOut(tween(260, easing = KiloMotion.Exit)),
                 modifier = Modifier.fillMaxSize()
             ) {
                 val showFullControls = state.errorMessage == null && !state.isLoading && state.playerError == null
@@ -659,7 +709,12 @@ fun PlayerScreen(
                                     colors = listOf(Color(0x99000000), Color.Transparent)
                                 )
                             )
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                            .padding(
+                                start = if (isFullscreen) 20.dp else 8.dp,
+                                end = if (isFullscreen) 20.dp else 8.dp,
+                                top = if (isFullscreen) 14.dp else 4.dp,
+                                bottom = 4.dp
+                            ),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -865,12 +920,34 @@ fun PlayerScreen(
                                 if (isLiveStream) {
                                     AnimatedLiveBadge()
                                 } else {
-                                    Text(
-                                        text = "${formatPlayerTime(displayPosMs)} / ${formatPlayerTime(durMs)}",
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Medium
-                                    )
+                                    val activeChapters = state.detail?.chapters.orEmpty()
+                                    val curChapter = remember(activeChapters, displayPosMs) {
+                                        activeChapters.lastOrNull { displayPosMs >= it.startMs }
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(
+                                            text = "${formatPlayerTime(displayPosMs)} / ${formatPlayerTime(durMs)}",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        if (curChapter != null) {
+                                            Text(
+                                                text = "• ${curChapter.title}",
+                                                color = Color(0xDDFFFFFF),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .clickable { showChaptersSheet = true }
+                                            )
+                                        }
+                                    }
                                 }
 
                                 IconButton(
@@ -947,6 +1024,18 @@ fun PlayerScreen(
                                                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius)
                                             )
                                         }
+                                        // Chapter boundary ticks on seekbar
+                                        val chapterMarks = state.detail?.chapters.orEmpty()
+                                        if (chapterMarks.size > 1 && durMs > 0L) {
+                                            chapterMarks.drop(1).forEach { ch ->
+                                                val tickX = ((ch.startMs.toFloat() / durMs.toFloat()).coerceIn(0f, 1f)) * size.width
+                                                drawRect(
+                                                    color = Color(0xEE000000),
+                                                    topLeft = androidx.compose.ui.geometry.Offset(tickX - 1.dp.toPx(), centerY - radius),
+                                                    size = androidx.compose.ui.geometry.Size(2.dp.toPx(), trackH)
+                                                )
+                                            }
+                                        }
                                         drawCircle(
                                             color = Color(0xFFFF3B30),
                                             radius = thumbRadius,
@@ -979,8 +1068,8 @@ fun PlayerScreen(
                 // Hold-for-2x Speed Boost pill (YouTube style!)
                 androidx.compose.animation.AnimatedVisibility(
                     visible = isHoldingSpeedBoost,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    enter = fadeIn(tween(320, easing = KiloMotion.Enter)),
+                    exit = fadeOut(tween(260, easing = KiloMotion.Exit)),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 18.dp)
@@ -1010,8 +1099,8 @@ fun PlayerScreen(
                 // Horizontal Swipe-to-Seek live preview pill
                 androidx.compose.animation.AnimatedVisibility(
                     visible = swipeSeekTargetMs != null,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    enter = fadeIn(tween(320, easing = KiloMotion.Enter)),
+                    exit = fadeOut(tween(260, easing = KiloMotion.Exit)),
                     modifier = Modifier.align(Alignment.Center)
                 ) {
                     val target = swipeSeekTargetMs ?: 0L
@@ -1041,8 +1130,8 @@ fun PlayerScreen(
                 // Pinch-to-Zoom feedback pill
                 androidx.compose.animation.AnimatedVisibility(
                     visible = zoomFeedback != null,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    enter = fadeIn(tween(320, easing = KiloMotion.Enter)),
+                    exit = fadeOut(tween(260, easing = KiloMotion.Exit)),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 56.dp)
@@ -1060,8 +1149,8 @@ fun PlayerScreen(
                 // Double-tap seek feedback
                 androidx.compose.animation.AnimatedVisibility(
                     visible = seekFeedback != null,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    enter = fadeIn(tween(320, easing = KiloMotion.Enter)),
+                    exit = fadeOut(tween(260, easing = KiloMotion.Exit)),
                     modifier = Modifier.align(Alignment.Center)
                 ) {
                     Surface(color = Color(0xCC000000), shape = RoundedCornerShape(24.dp)) {
@@ -1087,8 +1176,8 @@ fun PlayerScreen(
                 // Brightness / Volume gesture pill
                 androidx.compose.animation.AnimatedVisibility(
                     visible = gestureFeedback != null,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    enter = fadeIn(tween(320, easing = KiloMotion.Enter)),
+                    exit = fadeOut(tween(260, easing = KiloMotion.Exit)),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 56.dp)
@@ -1116,8 +1205,8 @@ fun PlayerScreen(
                 // SponsorBlock toast pill
                 androidx.compose.animation.AnimatedVisibility(
                     visible = state.sponsorToastText != null,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    enter = fadeIn(tween(320, easing = KiloMotion.Enter)),
+                    exit = fadeOut(tween(260, easing = KiloMotion.Exit)),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 14.dp)
@@ -1173,6 +1262,45 @@ fun PlayerScreen(
                         .graphicsLayer { alpha = if (chatVisiblePortrait) 0f else 1f }
                         .background(MaterialTheme.colorScheme.background)
                 ) {
+                    // Ultra-lightweight Ambient Mode Glow (decodes tiny 12x7 bitmap -> pure smooth color wash, ~336 bytes RAM!)
+                    val ambientThumb = state.previewCard?.thumbnailUrl
+                    if (appSettings.ambientModeEnabled && !ambientThumb.isNullOrBlank()) {
+                        val ambientReq = remember(ambientThumb, context) {
+                            ImageRequest.Builder(context)
+                                .data(ambientThumb)
+                                .size(12, 7)
+                                .crossfade(650)
+                                .build()
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(260.dp)
+                                .align(Alignment.TopCenter)
+                        ) {
+                            AsyncImage(
+                                model = ambientReq,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { alpha = 0.44f }
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(
+                                        Brush.verticalGradient(
+                                            colors = listOf(
+                                                MaterialTheme.colorScheme.background.copy(alpha = 0.18f),
+                                                MaterialTheme.colorScheme.background.copy(alpha = 0.78f),
+                                                MaterialTheme.colorScheme.background
+                                            )
+                                        )
+                                    )
+                            )
+                        }
+                    }
                     when {
                     state.isLoading -> {
                         VideoDetailSkeleton(modifier = Modifier.fillMaxSize())
@@ -1597,26 +1725,82 @@ fun PlayerScreen(
                                                     shape = RoundedCornerShape(50)
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                                                     ) {
+                                                        val liked = state.userRating == "LIKE"
+                                                        val disliked = state.userRating == "DISLIKE"
                                                         if (info.likeCount >= 0) {
-                                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                                Icon(Icons.Rounded.ThumbUp, "Like", modifier = Modifier.size(14.dp))
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                modifier = Modifier
+                                                                    .clip(RoundedCornerShape(50))
+                                                                    .clickable { VideoPlayerController.toggleLike() }
+                                                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                            ) {
+                                                                AnimatedPopIcon(
+                                                                    imageVector = Icons.Rounded.ThumbUp,
+                                                                    contentDescription = "Like",
+                                                                    size = 14.dp,
+                                                                    tint = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                                    trigger = liked,
+                                                                    active = liked
+                                                                )
                                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                                Text(formatCount(info.likeCount), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                                                Text(
+                                                                    text = formatCount(info.likeCount + if (liked) 1 else 0),
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = if (liked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                                )
                                                             }
                                                         }
                                                         val dis = state.dislikeCount
                                                         if (dis != null) {
-                                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                                Icon(Icons.Rounded.ThumbDown, "Dislike", modifier = Modifier.size(14.dp))
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                modifier = Modifier
+                                                                    .clip(RoundedCornerShape(50))
+                                                                    .clickable { VideoPlayerController.toggleDislike() }
+                                                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                            ) {
+                                                                AnimatedPopIcon(
+                                                                    imageVector = Icons.Rounded.ThumbDown,
+                                                                    contentDescription = "Dislike",
+                                                                    size = 14.dp,
+                                                                    tint = if (disliked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                                    trigger = disliked,
+                                                                    active = disliked
+                                                                )
                                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                                Text(formatCount(dis), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                                                Text(
+                                                                    text = formatCount(dis),
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = if (disliked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                                )
                                                             }
                                                         }
                                                     }
+                                                }
+                                            }
+                                            if (session.isLoggedIn && !info.uploaderUrl.isNullOrBlank()) {
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Surface(
+                                                    color = if (state.isSubscribed) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary,
+                                                    shape = RoundedCornerShape(50),
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(50))
+                                                        .clickable { VideoPlayerController.toggleSubscribe() }
+                                                ) {
+                                                    Text(
+                                                        text = if (state.isSubscribed) "Subscribed" else "Subscribe",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (state.isSubscribed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                                    )
                                                 }
                                             }
                                         }
@@ -1678,6 +1862,16 @@ fun PlayerScreen(
                                                 onClick = { showSpeedSheet = true }
                                             )
                                         }
+                                        if (!info.isLive && (info.streamOptions.isNotEmpty() || info.audioTracks.isNotEmpty())) {
+                                            item {
+                                                ActionPill(
+                                                    icon = Icons.Rounded.Download,
+                                                    label = "Unduh",
+                                                    selected = false,
+                                                    onClick = { showDownloadSheet = true }
+                                                )
+                                            }
+                                        }
                                         item {
                                             ActionPill(
                                                 icon = Icons.Rounded.Headphones,
@@ -1706,7 +1900,7 @@ fun PlayerScreen(
                                             shape = RoundedCornerShape(16.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .animateContentSize()
+                                                .animateContentSize(tween(440, easing = KiloMotion.Standard))
                                                 .clickable { expandDescription = !expandDescription }
                                         ) {
                                             Column(modifier = Modifier.padding(14.dp)) {
@@ -1822,8 +2016,14 @@ fun PlayerScreen(
     }
 
     if (showQualitySheet && state.detail != null) {
-        ModalBottomSheet(onDismissRequest = { showQualitySheet = false }) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showQualitySheet = false }, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 24.dp)
+            ) {
                 Text(
                     text = "Pilih Kualitas Video",
                     style = MaterialTheme.typography.titleMedium,
@@ -1870,13 +2070,19 @@ fun PlayerScreen(
         val settingsVideoId = d?.videoId ?: state.activeUrl?.let { YouTubeExtrasApi.extractVideoId(it) }
         val isLiveHere = d?.isLive == true
 
-        ModalBottomSheet(onDismissRequest = { showSettingsSheet = false }) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showSettingsSheet = false }, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 24.dp)
+            ) {
                 Text(
                     text = s.playerSettings,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                 )
 
                 if (d != null && !d.isLive && d.streamOptions.isNotEmpty()) {
@@ -1943,6 +2149,66 @@ fun PlayerScreen(
                     }
                 )
 
+                PlayerSettingRow(
+                    icon = if (state.isLooping) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                    title = "Ulangi video (Loop)",
+                    value = if (state.isLooping) "Aktif" else s.off,
+                    onClick = { VideoPlayerController.toggleLoop() }
+                )
+
+                PlayerSettingRow(
+                    icon = Icons.Rounded.Bedtime,
+                    title = "Sleep Timer",
+                    value = when {
+                        state.sleepTimerEndOfVideo -> "Akhir video"
+                        state.sleepTimerRemainingSec != null -> {
+                            val rem = state.sleepTimerRemainingSec!!
+                            "%02d:%02d".format(rem / 60L, rem % 60L)
+                        }
+                        else -> s.off
+                    },
+                    onClick = {
+                        showSettingsSheet = false
+                        showSleepTimerSheet = true
+                    }
+                )
+
+                PlayerSettingRow(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = "Equalizer & Boost Audio",
+                    value = "${EqPreset.fromIndex(appSettings.eqPreset).label}${if (appSettings.audioBoostDb > 0) " +${appSettings.audioBoostDb / 100}dB" else ""}",
+                    onClick = {
+                        showSettingsSheet = false
+                        showAudioFxSheet = true
+                    }
+                )
+
+                if (d != null && d.chapters.isNotEmpty()) {
+                    PlayerSettingRow(
+                        icon = Icons.AutoMirrored.Rounded.List,
+                        title = when (currentLang.code) {
+                            "en" -> "Video Chapters"
+                            "ja" -> "チャプター"
+                            else -> "Chapter Video"
+                        },
+                        value = "${d.chapters.size}",
+                        onClick = {
+                            showSettingsSheet = false
+                            showChaptersSheet = true
+                        }
+                    )
+                }
+
+                PlayerSettingRow(
+                    icon = Icons.Rounded.Tune,
+                    title = s.appSettings,
+                    value = appSettings.themeMode.name,
+                    onClick = {
+                        showSettingsSheet = false
+                        showAppSettingsSheet = true
+                    }
+                )
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1953,7 +2219,8 @@ fun PlayerScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.weight(1f).padding(end = 12.dp)
                     ) {
                         if (state.backgroundAudioEnabled) {
                             AnimatedAudioWaveIcon(
@@ -2013,10 +2280,261 @@ fun PlayerScreen(
         LanguagePickerSheet(onDismiss = { showLanguageSheet = false })
     }
 
+    if (showAppSettingsSheet) {
+        AppSettingsSheet(onDismiss = { showAppSettingsSheet = false })
+    }
+
+    if (showChaptersSheet && state.detail != null) {
+        val chapters = state.detail!!.chapters
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showChaptersSheet = false }, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp)
+            ) {
+                Text(
+                    text = "Chapter (${chapters.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                    items(chapters) { ch ->
+                        val activeChapter = chapters.lastOrNull { state.positionMs >= it.startMs }
+                        val isCurrent = ch == activeChapter
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    VideoPlayerController.seekTo(ch.startMs)
+                                    showChaptersSheet = false
+                                }
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = formatPlayerTime(ch.startMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            Text(
+                                text = ch.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAudioFxSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showAudioFxSheet = false }, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "Equalizer & Boost Audio",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text("Preset Equalizer", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(EqPreset.entries) { preset ->
+                        FilterChip(
+                            selected = appSettings.eqPreset == preset.index,
+                            onClick = {
+                                AppSettingsManager.setEqPreset(preset.index)
+                                AudioEffectsManager.attach(exoPlayer.audioSessionId)
+                            },
+                            label = { Text(preset.label) }
+                        )
+                    }
+                }
+                Text("Volume / Loudness Boost", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf(0 to "Off", 300 to "+3 dB", 600 to "+6 dB", 900 to "+9 dB")) { (mb, label) ->
+                        FilterChip(
+                            selected = appSettings.audioBoostDb == mb,
+                            onClick = {
+                                AppSettingsManager.setAudioBoostDb(mb)
+                                AudioEffectsManager.attach(exoPlayer.audioSessionId)
+                            },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                Text(
+                    text = "Efek audio diproses native oleh Android DSP (hemat baterai & bebas delay).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+
+    if (showSleepTimerSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showSleepTimerSheet = false }, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 24.dp)
+            ) {
+                Text(
+                    text = "Sleep Timer",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+                listOf(15, 30, 45, 60).forEach { mins ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                VideoPlayerController.setSleepTimerMinutes(mins)
+                                showSleepTimerSheet = false
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("$mins menit", style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            VideoPlayerController.setSleepTimerEndOfVideo()
+                            showSleepTimerSheet = false
+                        }
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Akhir video", style = MaterialTheme.typography.bodyLarge)
+                }
+                if (state.sleepTimerRemainingSec != null || state.sleepTimerEndOfVideo) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                VideoPlayerController.cancelSleepTimer()
+                                showSleepTimerSheet = false
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Matikan Sleep Timer",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDownloadSheet && state.detail != null) {
+        val d = state.detail!!
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showDownloadSheet = false }, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 24.dp)
+            ) {
+                Text(
+                    text = "Unduh Offline",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                )
+                val audioTrack = state.selectedAudioTrack ?: d.audioTracks.firstOrNull()
+                if (audioTrack != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showDownloadSheet = false
+                                VideoPlayerController.enqueueDownload(activity, d.title, audioTrack.url, isAudio = true)
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Audio (M4A)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                            Text(audioTrack.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Icon(Icons.Rounded.Download, contentDescription = null)
+                    }
+                }
+                d.streamOptions.filter { it.isMuxed }.take(3).forEach { opt ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                showDownloadSheet = false
+                                VideoPlayerController.enqueueDownload(activity, d.title, opt.videoUrl, isAudio = false)
+                            }
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Video ${opt.label} (MP4)", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                            Text("Audio + Video jadi satu", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Icon(Icons.Rounded.Download, contentDescription = null)
+                    }
+                }
+                Text(
+                    text = "Tersimpan di folder Downloads/KiloTube",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+
     // Audio Track Sheet
     if (showAudioSheet && state.detail != null) {
-        ModalBottomSheet(onDismissRequest = { showAudioSheet = false }) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showAudioSheet = false }, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 24.dp)
+            ) {
                 Text(
                     text = "Pilih Track Audio",
                     style = MaterialTheme.typography.titleMedium,
@@ -2052,7 +2570,8 @@ fun PlayerScreen(
 
     // Subtitle / CC Sheet
     if (showSubtitleSheet && state.detail != null) {
-        ModalBottomSheet(onDismissRequest = { showSubtitleSheet = false }) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showSubtitleSheet = false }, sheetState = sheetState) {
             Column(modifier = Modifier.padding(bottom = 24.dp)) {
                 Text(
                     text = "Subtitle / CC",
@@ -2106,8 +2625,14 @@ fun PlayerScreen(
 
     // Speed Sheet
     if (showSpeedSheet) {
-        ModalBottomSheet(onDismissRequest = { showSpeedSheet = false }) {
-            Column(modifier = Modifier.padding(bottom = 24.dp)) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { showSpeedSheet = false }, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(bottom = 24.dp)
+            ) {
                 Text(
                     text = "Kecepatan Putar",
                     style = MaterialTheme.typography.titleMedium,
@@ -2140,8 +2665,13 @@ fun PlayerScreen(
         }
     }
 
-    // Comments Sheet
+    // Comments Sheet with inline comment composer
     if (showCommentsSheet) {
+        var commentDraft by remember { mutableStateOf("") }
+        var postingComment by remember { mutableStateOf(false) }
+        var postFeedback by remember { mutableStateOf<String?>(null) }
+        val commentVid = state.detail?.videoId ?: state.activeUrl?.let { YouTubeExtrasApi.extractVideoId(it) }
+
         ModalBottomSheet(onDismissRequest = { showCommentsSheet = false }) {
             Column(
                 modifier = Modifier
@@ -2149,12 +2679,78 @@ fun PlayerScreen(
                     .padding(bottom = 24.dp)
             ) {
                 Text(
-                    text = "Komentar (${state.comments.size})",
+                    text = "${s.comments} (${state.comments.size})",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+
+                // Inline comment composer
+                if (!commentVid.isNullOrBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = commentDraft,
+                            onValueChange = { commentDraft = it },
+                            placeholder = {
+                                Text(
+                                    when (currentLang.code) {
+                                        "en" -> if (session.isLoggedIn) "Add a comment..." else "Login to comment"
+                                        "ja" -> if (session.isLoggedIn) "コメントを追加..." else "コメントするにはログイン"
+                                        else -> if (session.isLoggedIn) "Tulis komentar..." else "Login untuk berkomentar"
+                                    }
+                                )
+                            },
+                            singleLine = true,
+                            enabled = session.isLoggedIn && !postingComment,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            enabled = session.isLoggedIn && commentDraft.isNotBlank() && !postingComment,
+                            onClick = {
+                                val text = commentDraft.trim()
+                                postingComment = true
+                                postFeedback = null
+                                gestureScope.launch {
+                                    InnerTubeClient.postComment(session, commentVid, text)
+                                        .onSuccess {
+                                            commentDraft = ""
+                                            postFeedback = when (currentLang.code) {
+                                                "en" -> "Comment posted!"
+                                                "ja" -> "コメントを投稿しました"
+                                                else -> "Komentar terkirim!"
+                                            }
+                                        }
+                                        .onFailure { err ->
+                                            postFeedback = err.localizedMessage ?: "Gagal mengirim komentar"
+                                        }
+                                    postingComment = false
+                                }
+                            }
+                        ) {
+                            if (postingComment) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.AutoMirrored.Rounded.Send, contentDescription = "Kirim")
+                            }
+                        }
+                    }
+                    if (!postFeedback.isNullOrBlank()) {
+                        Text(
+                            text = postFeedback.orEmpty(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp)
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceVariant)
+                }
 
                 when {
                     state.commentsLoading -> {
@@ -2411,7 +3007,8 @@ private fun PlayerSettingRow(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 140.dp).padding(start = 10.dp)
         )
     }
 }

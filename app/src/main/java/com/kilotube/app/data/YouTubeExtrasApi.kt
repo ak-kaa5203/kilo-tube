@@ -7,6 +7,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 
 object YouTubeExtrasApi {
     private const val TAG = "KiloTubeExtras"
@@ -70,6 +71,30 @@ object YouTubeExtrasApi {
                 Log.d(TAG, "SponsorBlock unavailable: ${it.message}")
             }.getOrDefault(emptyList())
         }
+
+    suspend fun fetchSearchSuggestions(query: String): List<String> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+        runCatching {
+            val encoded = URLEncoder.encode(trimmed, "UTF-8")
+            val lang = InnerTubeClient.languageCode
+            val req = Request.Builder()
+                .url("https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&hl=$lang&q=$encoded")
+                .header("User-Agent", OkHttpDownloader.USER_AGENT)
+                .build()
+            OkHttpDownloader.sharedClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val raw = resp.body?.string().orEmpty()
+                val arr = JSONArray(raw)
+                val sugArr = arr.optJSONArray(1) ?: return@use emptyList()
+                buildList {
+                    for (i in 0 until sugArr.length().coerceAtMost(8)) {
+                        sugArr.optString(i).takeIf { it.isNotBlank() }?.let { add(it) }
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
 
     suspend fun fetchDislikeCount(videoId: String): Long? = withContext(Dispatchers.IO) {
         runCatching {

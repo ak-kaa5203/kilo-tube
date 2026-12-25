@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.kilotube.app.data.LocalAppStrings
+import com.kilotube.app.ui.theme.KiloMotion
 
 @Composable
 fun ModePillSwitcher(
@@ -82,12 +83,12 @@ private fun PillTab(
 ) {
     val bg by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
-        animationSpec = tween(220),
+        animationSpec = tween(durationMillis = 380, easing = KiloMotion.Standard),
         label = "pillBg"
     )
     val fg by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(220),
+        animationSpec = tween(durationMillis = 380, easing = KiloMotion.Standard),
         label = "pillFg"
     )
 

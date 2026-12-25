@@ -1,8 +1,12 @@
 package com.kilotube.app.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import com.kilotube.app.ui.theme.KiloMotion
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -41,6 +45,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import android.os.Build
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import com.kilotube.app.data.AppSettingsManager
 import com.kilotube.app.data.LocalAppStrings
 import com.kilotube.app.data.VideoPlayerController
 import com.kilotube.app.data.VideoPlayerState
@@ -63,7 +72,22 @@ fun VideoMiniPlayer(
 
     var dragX by remember { mutableFloatStateOf(0f) }
     var dragY by remember { mutableFloatStateOf(0f) }
-    val dismissAlpha = (1f - (abs(dragX) / 360f) - (dragY.coerceAtLeast(0f) / 180f)).coerceIn(0.25f, 1f)
+    var isDragging by remember { mutableFloatStateOf(0f) }
+    val animatedX by animateFloatAsState(
+        targetValue = dragX,
+        animationSpec = if (isDragging > 0f) snap() else tween(durationMillis = 400, easing = KiloMotion.Enter),
+        label = "miniDragX"
+    )
+    val animatedY by animateFloatAsState(
+        targetValue = dragY,
+        animationSpec = if (isDragging > 0f) snap() else tween(durationMillis = 400, easing = KiloMotion.Enter),
+        label = "miniDragY"
+    )
+    val appSettings by AppSettingsManager.settings.collectAsState()
+    val dismissAlpha = (1f - (abs(animatedX) / 360f) - (animatedY.coerceAtLeast(0f) / 180f)).coerceIn(0.25f, 1f)
+    val swipeBlurDp = if (appSettings.motionBlurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        (((abs(animatedX) / 120f) + (abs(animatedY) / 90f)) * 2.2f).coerceIn(0f, 5f).dp
+    } else 0.dp
 
     Surface(
         tonalElevation = 6.dp,
@@ -73,13 +97,20 @@ fun VideoMiniPlayer(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
-                translationX = dragX
-                translationY = dragY
+                translationX = animatedX
+                translationY = animatedY
                 alpha = dismissAlpha
             }
+            .then(
+                if (swipeBlurDp > 0.2.dp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Modifier.blur(swipeBlurDp, BlurredEdgeTreatment.Unbounded)
+                } else Modifier
+            )
             .pointerInput(Unit) {
                 detectDragGestures(
+                    onDragStart = { isDragging = 1f },
                     onDragEnd = {
+                        isDragging = 0f
                         when {
                             dragY < -75f -> onExpand()
                             dragY > 85f || abs(dragX) > 220f -> VideoPlayerController.close()
@@ -88,6 +119,7 @@ fun VideoMiniPlayer(
                         dragY = 0f
                     },
                     onDragCancel = {
+                        isDragging = 0f
                         dragX = 0f
                         dragY = 0f
                     },
