@@ -2,6 +2,7 @@ package com.kilotube.app.ui.navigation
 
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -11,11 +12,22 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.kilotube.app.data.AppSettingsManager
+import com.kilotube.app.ui.components.ChompCatSwipeRunner
 import com.kilotube.app.ui.theme.KiloMotion
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -109,20 +121,95 @@ fun KiloTubeNavHost(activity: MainActivity) {
                     }
                 ) {
                     composable(Routes.HOME) {
-                        HomeScreen(
-                            onSwitchToShorts = {
-                                navController.navigate(Routes.SHORTS) {
-                                    popUpTo(Routes.HOME) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
+                        val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+                        val scope = rememberCoroutineScope()
+
+                        // Track continuous swipe progress (0 = Video, 1 = Shorts) & exact direction
+                        val rawProgress = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+                        var movingForward by remember { mutableStateOf(true) }
+                        LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress) {
+                            if (!pagerState.isScrollInProgress) {
+                                // At Home (0), next move is forward (→ Shorts); at Shorts (1), next move is return (→ Video)
+                                movingForward = pagerState.settledPage == 0
+                            }
+                        }
+
+                        // Android back button in Shorts glides smoothly back to Video!
+                        BackHandler(enabled = pagerState.currentPage == 1 && !(videoState.activeUrl != null && videoState.isExpanded)) {
+                            scope.launch {
+                                pagerState.animateScrollToPage(
+                                    page = 0,
+                                    animationSpec = tween(durationMillis = 520, easing = KiloMotion.Standard)
+                                )
+                            }
+                        }
+
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            HorizontalPager(
+                                state = pagerState,
+                                beyondViewportPageCount = 0,
+                                modifier = Modifier.fillMaxSize()
+                            ) { page ->
+                                val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                                    .coerceIn(-1f, 1f)
+                                val absOffset = abs(pageOffset)
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            // Subtle Discord-like depth & gentle parallax scale during swipe
+                                            val s = 1f - absOffset * 0.05f
+                                            scaleX = s
+                                            scaleY = s
+                                            alpha = 1f - absOffset * 0.25f
+                                        }
+                                ) {
+                                    if (page == 0) {
+                                        HomeScreen(
+                                            onSwitchToShorts = {
+                                                scope.launch {
+                                                    pagerState.animateScrollToPage(
+                                                        page = 1,
+                                                        animationSpec = tween(durationMillis = 520, easing = KiloMotion.Standard)
+                                                    )
+                                                }
+                                            },
+                                            onOpenLibrary = { navController.navigate(Routes.LIBRARY) },
+                                            onOpenSearch = { navController.navigate(Routes.SEARCH) },
+                                            onOpenLogin = { navController.navigate(Routes.LOGIN) },
+                                            onOpenChannel = { chUrl -> navController.navigate(Routes.channel(chUrl)) },
+                                            onVideoClick = { item -> VideoPlayerController.openVideo(item.url, item) }
+                                        )
+                                    } else {
+                                        ShortsScreen(
+                                            isCoveredByOverlay = (videoState.activeUrl != null && (videoState.isExpanded || isInPip)) ||
+                                                rawProgress < 0.35f,
+                                            onSwitchToVideo = {
+                                                scope.launch {
+                                                    pagerState.animateScrollToPage(
+                                                        page = 0,
+                                                        animationSpec = tween(durationMillis = 520, easing = KiloMotion.Standard)
+                                                    )
+                                                }
+                                            },
+                                            onOpenSearch = { navController.navigate(Routes.SEARCH) },
+                                            onOpenChannel = { chUrl -> navController.navigate(Routes.channel(chUrl)) },
+                                            onOpenFullPlayer = { item -> VideoPlayerController.openVideo(item.url, item) }
+                                        )
+                                    }
                                 }
-                            },
-                            onOpenLibrary = { navController.navigate(Routes.LIBRARY) },
-                            onOpenSearch = { navController.navigate(Routes.SEARCH) },
-                            onOpenLogin = { navController.navigate(Routes.LOGIN) },
-                            onOpenChannel = { chUrl -> navController.navigate(Routes.channel(chUrl)) },
-                            onVideoClick = { item -> VideoPlayerController.openVideo(item.url, item) }
-                        )
+                            }
+
+                            // Silky Discord-style ChompCat leaping transition synced 1:1 with swipe/scroll progress!
+                            if (rawProgress in 0.01f..0.99f) {
+                                ChompCatSwipeRunner(
+                                    progress = rawProgress,
+                                    movingForward = movingForward,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
                     }
 
                     composable(Routes.LIBRARY) {

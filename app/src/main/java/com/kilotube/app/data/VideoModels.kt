@@ -28,7 +28,8 @@ data class VideoStreamOption(
     val fps: Int,
     val videoUrl: String,
     val audioUrl: String?, // null if muxed
-    val isMuxed: Boolean
+    val isMuxed: Boolean,
+    val width: Int = 0
 )
 
 data class SubtitleOption(

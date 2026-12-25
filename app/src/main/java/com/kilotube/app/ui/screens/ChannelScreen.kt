@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Verified
+import com.kilotube.app.ui.components.ChompCatMood
+import com.kilotube.app.ui.components.FekaMascot
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -139,7 +141,7 @@ fun ChannelScreen(
                         .padding(innerPadding),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator()
+                    FekaMascot(size = 82.dp, mood = ChompCatMood.LOADING)
                 }
             }
 
@@ -307,7 +309,7 @@ fun ChannelScreen(
                                     .padding(vertical = 36.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                CircularProgressIndicator()
+                                FekaMascot(size = 64.dp, mood = ChompCatMood.LOADING)
                             }
                         }
                     } else if (activeList.isEmpty()) {

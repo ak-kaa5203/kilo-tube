@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.Search
+import com.kilotube.app.ui.components.ChompCatMood
+import com.kilotube.app.ui.components.FekaMascot
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -236,7 +238,7 @@ fun SearchScreen(
             when {
                 isLoading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                        FekaMascot(size = 82.dp, mood = ChompCatMood.LOADING)
                     }
                 }
 

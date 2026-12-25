@@ -3,7 +3,11 @@ package com.kilotube.app.ui.screens
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import android.os.Build
 import android.view.LayoutInflater
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import coil3.size.Precision
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -669,12 +673,8 @@ fun PlayerScreen(
                 }
             }
 
-            // Custom animated halo + equalizer wave loader
-            androidx.compose.animation.AnimatedVisibility(
-                visible = state.isLoading || (state.isBuffering && state.playerError == null && state.errorMessage == null),
-                enter = fadeIn(tween(320, easing = KiloMotion.Enter)),
-                exit = fadeOut(tween(260, easing = KiloMotion.Exit))
-            ) {
+            // Show ChompCat loader immediately on frame 0 when opening a video (prevents blank flash)
+            if (state.isLoading || (state.isBuffering && state.playerError == null && state.errorMessage == null)) {
                 VideoStageLoader(
                     label = if (state.isLoading) "Menyiapkan video..." else "Buffering..."
                 )
@@ -720,25 +720,29 @@ fun PlayerScreen(
                     ) {
                         IconButton(
                             onClick = { if (isFullscreen) isFullscreen = false else onMinimize() },
-                            modifier = Modifier.size(36.dp)
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(Color(0x66000000), CircleShape)
                         ) {
                             Icon(
                                 imageVector = if (isFullscreen) Icons.Rounded.FullscreenExit else Icons.Rounded.KeyboardArrowDown,
                                 contentDescription = if (isFullscreen) "Keluar layar penuh" else "Perkecil video",
                                 tint = Color.White,
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(24.dp)
                             )
                         }
 
                         if (showFullControls) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (!isLiveStream && currentDetail != null && currentDetail.subtitles.isNotEmpty()) {
                                     IconButton(
                                         onClick = { showSubtitleSheet = true },
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .background(Color(0x66000000), CircleShape)
                                     ) {
                                         Icon(
                                             imageVector = if (state.selectedSubtitle != null) {
@@ -750,7 +754,7 @@ fun PlayerScreen(
                                             tint = if (state.selectedSubtitle != null) {
                                                 MaterialTheme.colorScheme.primary
                                             } else Color.White,
-                                            modifier = Modifier.size(20.dp)
+                                            modifier = Modifier.size(19.dp)
                                         )
                                     }
                                 }
@@ -760,26 +764,30 @@ fun PlayerScreen(
                                         onClick = {
                                             showLiveChat = !showLiveChat
                                         },
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .background(Color(0x66000000), CircleShape)
                                     ) {
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Rounded.Chat,
                                             contentDescription = if (showLiveChat) "Tutup Live Chat" else "Buka Live Chat",
                                             tint = if (showLiveChat) MaterialTheme.colorScheme.primary else Color.White,
-                                            modifier = Modifier.size(20.dp)
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
                                 }
 
                                 IconButton(
                                     onClick = { activity.enterVideoPip() },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .background(Color(0x66000000), CircleShape)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.PictureInPictureAlt,
                                         contentDescription = "PiP",
                                         tint = Color.White,
-                                        modifier = Modifier.size(19.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
 
@@ -788,13 +796,15 @@ fun PlayerScreen(
                                         showSettingsSheet = true
                                         controllerVisible = true
                                     },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .background(Color(0x66000000), CircleShape)
                                 ) {
                                     AnimatedGearIcon(
                                         rotated = showSettingsSheet,
                                         contentDescription = s.playerSettings,
                                         tint = Color.White,
-                                        size = 20.dp
+                                        size = 18.dp
                                     )
                                 }
                             }
@@ -1262,13 +1272,15 @@ fun PlayerScreen(
                         .graphicsLayer { alpha = if (chatVisiblePortrait) 0f else 1f }
                         .background(MaterialTheme.colorScheme.background)
                 ) {
-                    // Ultra-lightweight Ambient Mode Glow (decodes tiny 12x7 bitmap -> pure smooth color wash, ~336 bytes RAM!)
+                    // True abstract Ambient Mode Glow (distinct memoryCacheKey + EXACT 12x7 + GPU blur = zero readable text!)
                     val ambientThumb = state.previewCard?.thumbnailUrl
                     if (appSettings.ambientModeEnabled && !ambientThumb.isNullOrBlank()) {
                         val ambientReq = remember(ambientThumb, context) {
                             ImageRequest.Builder(context)
                                 .data(ambientThumb)
+                                .memoryCacheKey("${ambientThumb}_amb_12x7")
                                 .size(12, 7)
+                                .precision(Precision.EXACT)
                                 .crossfade(650)
                                 .build()
                         }
@@ -1284,7 +1296,12 @@ fun PlayerScreen(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .graphicsLayer { alpha = 0.44f }
+                                    .then(
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            Modifier.blur(54.dp, BlurredEdgeTreatment.Rectangle)
+                                        } else Modifier
+                                    )
+                                    .graphicsLayer { alpha = 0.42f }
                             )
                             Box(
                                 modifier = Modifier
@@ -1292,8 +1309,8 @@ fun PlayerScreen(
                                     .background(
                                         Brush.verticalGradient(
                                             colors = listOf(
-                                                MaterialTheme.colorScheme.background.copy(alpha = 0.18f),
-                                                MaterialTheme.colorScheme.background.copy(alpha = 0.78f),
+                                                MaterialTheme.colorScheme.background.copy(alpha = 0.36f),
+                                                MaterialTheme.colorScheme.background.copy(alpha = 0.86f),
                                                 MaterialTheme.colorScheme.background
                                             )
                                         )

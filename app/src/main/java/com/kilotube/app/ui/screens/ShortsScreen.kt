@@ -16,7 +16,9 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +44,8 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material3.OutlinedTextField
+import com.kilotube.app.ui.components.ChompCatMood
+import com.kilotube.app.ui.components.FekaMascot
 import com.kilotube.app.data.LocalAppStrings
 import com.kilotube.app.data.AppLanguageManager
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
@@ -152,13 +156,34 @@ fun ShortsScreen(
     val dataSourceFactory = remember {
         ShortsMediaCache.createDataSourceFactory(context.applicationContext)
     }
+    val uncachedDataSourceFactory = remember {
+        ShortsMediaCache.createUncachedDataSourceFactory()
+    }
+    val fastFailPolicy = remember {
+        object : androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy() {
+            override fun getRetryDelayMsFor(
+                loadErrorInfo: androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo
+            ): Long {
+                val httpErr = loadErrorInfo.exception as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
+                if (httpErr != null && httpErr.responseCode in listOf(400, 403, 404, 410)) {
+                    return C.TIME_UNSET
+                }
+                if (loadErrorInfo.exception is java.io.EOFException) {
+                    return C.TIME_UNSET
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
+
+            override fun getMinimumLoadableRetryCount(dataType: Int): Int = 1
+        }
+    }
 
     val exoPlayer = remember {
         // Ultra-fast startup buffer (280ms) + compact heap cap keeps Shorts snappy & lightweight
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(10_000, 32_000, 280, 1_200)
-            .setTargetBufferBytes(12 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setBufferDurationsMs(12_000, 30_000, 250, 900)
+            .setTargetBufferBytes(18 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
         ExoPlayer.Builder(context.applicationContext)
@@ -187,7 +212,12 @@ fun ShortsScreen(
     var activeError by remember { mutableStateOf<String?>(null) }
     val progressState = remember { mutableFloatStateOf(0f) }
     var activeUrlLoaded by remember { mutableStateOf<String?>(null) }
+    var activeQualityLabel by remember { mutableStateOf<String?>(null) }
     var triedHlsForUrl by remember { mutableStateOf<String?>(null) }
+    var retryOnceForUrl by remember { mutableStateOf<String?>(null) }
+    var bypassCacheForUrl by remember { mutableStateOf<String?>(null) }
+    var fallbackStepForUrl by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var prefetchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var showHeartBurst by remember { mutableStateOf(false) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
@@ -262,47 +292,141 @@ fun ShortsScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    LaunchedEffect(state.refreshGeneration) {
+        if (state.refreshGeneration > 0 && !state.activeTopicLabel.isNullOrBlank()) {
+            toastMsg = "Topik baru: ${state.activeTopicLabel}"
+        }
+    }
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     activeError = null
+                } else if (playbackState == Player.STATE_ENDED && !isPausedByUser && !isCoveredByOverlay && !isLifecyclePaused) {
+                    // Safety loop in case REPEAT_MODE_ONE hiccups on merged adaptive streams
+                    exoPlayer.seekTo(0L)
+                    exoPlayer.play()
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 val url = activeUrlLoaded ?: return
                 val detail = detailCache[url]
-                if (detail != null && triedHlsForUrl != url) {
-                    triedHlsForUrl = url
+                val step = if (fallbackStepForUrl?.first == url) fallbackStepForUrl!!.second else 0
+
+                if (detail != null) {
+                    val audio = detail.audioTracks.firstOrNull { it.isOriginal } ?: detail.audioTracks.firstOrNull()
+                    val preferred = ShortsMediaCache.pickPreferredStream(detail)
                     val hls = detail.hlsUrl
                     val muxed = detail.streamOptions.firstOrNull { it.isMuxed }
-                    when {
-                        muxed != null -> {
-                            val src = ProgressiveMediaSource.Factory(dataSourceFactory)
-                                .createMediaSource(MediaItem.fromUri(muxed.videoUrl))
-                            exoPlayer.setMediaSource(src)
-                            exoPlayer.prepare()
-                            exoPlayer.playWhenReady = !isPausedByUser && !isCoveredByOverlay && !isLifecyclePaused
-                            return
-                        }
-                        !hls.isNullOrBlank() -> {
-                            val src = HlsMediaSource.Factory(dataSourceFactory)
-                                .createMediaSource(MediaItem.fromUri(hls))
-                            exoPlayer.setMediaSource(src)
+                    val altAdaptive = detail.streamOptions.firstOrNull {
+                        !it.isMuxed && it.videoUrl != preferred?.videoUrl && ShortsMediaCache.effectiveQuality(it) in 480..1080
+                    }
+
+                    // Step 0 -> If we started on HLS, try adaptive; otherwise try HLS first (zero 403/NAL/EOF!)
+                    if (step == 0 && !hls.isNullOrBlank()) {
+                        fallbackStepForUrl = url to 1
+                        activeQualityLabel = "HD"
+                        val src = HlsMediaSource.Factory(uncachedDataSourceFactory)
+                            .setLoadErrorHandlingPolicy(fastFailPolicy)
+                            .createMediaSource(MediaItem.fromUri(hls))
+                        exoPlayer.setMediaSource(src)
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = !isPausedByUser && !isCoveredByOverlay && !isLifecyclePaused
+                        return
+                    }
+
+                    // Step <= 1 -> Try muxed stream (bypasses broken adaptive itag=140 audio completely!)
+                    if (step <= 1 && muxed != null) {
+                        fallbackStepForUrl = url to 2
+                        activeQualityLabel = ShortsMediaCache.qualityBadge(muxed)
+                        val src = ProgressiveMediaSource.Factory(uncachedDataSourceFactory)
+                            .setLoadErrorHandlingPolicy(fastFailPolicy)
+                            .createMediaSource(MediaItem.fromUri(muxed.videoUrl))
+                        exoPlayer.setMediaSource(src)
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = !isPausedByUser && !isCoveredByOverlay && !isLifecyclePaused
+                        return
+                    }
+
+                    // Step <= 2 -> Try alternate adaptive stream paired with NON-140 audio if available
+                    if (step <= 2 && altAdaptive != null) {
+                        fallbackStepForUrl = url to 3
+                        val altAudio = detail.audioTracks.firstOrNull { !it.url.contains("itag=140") }
+                            ?: audio
+                        val aUrl = altAudio?.url ?: altAdaptive.audioUrl
+                        if (!aUrl.isNullOrBlank()) {
+                            activeQualityLabel = ShortsMediaCache.qualityBadge(altAdaptive)
+                            val vSrc = ProgressiveMediaSource.Factory(uncachedDataSourceFactory)
+                                .setLoadErrorHandlingPolicy(fastFailPolicy)
+                                .createMediaSource(MediaItem.fromUri(altAdaptive.videoUrl))
+                            val aSrc = ProgressiveMediaSource.Factory(uncachedDataSourceFactory)
+                                .setLoadErrorHandlingPolicy(fastFailPolicy)
+                                .createMediaSource(MediaItem.fromUri(aUrl))
+                            exoPlayer.setMediaSource(MergingMediaSource(false, vSrc, aSrc))
                             exoPlayer.prepare()
                             exoPlayer.playWhenReady = !isPausedByUser && !isCoveredByOverlay && !isLifecyclePaused
                             return
                         }
                     }
                 }
+
+                // Step <= 3 -> Re-extract fresh signed URLs once (handles expired/403 streams!)
+                if (step <= 3) {
+                    fallbackStepForUrl = url to 4
+                    scope.launch {
+                        YouTubeRepository.getVideoDetail(url).onSuccess { fresh ->
+                            if (activeUrlLoaded == url) {
+                                detailCache[url] = fresh
+                                val hls = fresh.hlsUrl
+                                val muxed = fresh.streamOptions.firstOrNull { it.isMuxed }
+                                val pref = ShortsMediaCache.pickPreferredStream(fresh)
+                                val src = when {
+                                    !hls.isNullOrBlank() -> {
+                                        activeQualityLabel = "HD"
+                                        HlsMediaSource.Factory(uncachedDataSourceFactory).createMediaSource(MediaItem.fromUri(hls))
+                                    }
+                                    muxed != null -> {
+                                        activeQualityLabel = ShortsMediaCache.qualityBadge(muxed)
+                                        ProgressiveMediaSource.Factory(uncachedDataSourceFactory).createMediaSource(MediaItem.fromUri(muxed.videoUrl))
+                                    }
+                                    pref != null && !pref.isMuxed && !(fresh.audioTracks.firstOrNull()?.url ?: pref.audioUrl).isNullOrBlank() -> {
+                                        val aUrl = (fresh.audioTracks.firstOrNull { it.isOriginal } ?: fresh.audioTracks.firstOrNull())?.url ?: pref.audioUrl!!
+                                        activeQualityLabel = ShortsMediaCache.qualityBadge(pref)
+                                        MergingMediaSource(
+                                            false,
+                                            ProgressiveMediaSource.Factory(uncachedDataSourceFactory).createMediaSource(MediaItem.fromUri(pref.videoUrl)),
+                                            ProgressiveMediaSource.Factory(uncachedDataSourceFactory).createMediaSource(MediaItem.fromUri(aUrl))
+                                        )
+                                    }
+                                    else -> null
+                                }
+                                if (src != null) {
+                                    exoPlayer.setMediaSource(src)
+                                    exoPlayer.prepare()
+                                    exoPlayer.playWhenReady = !isPausedByUser && !isCoveredByOverlay && !isLifecyclePaused
+                                    return@onSuccess
+                                }
+                            }
+                            isBuffering = false
+                            activeError = error.localizedMessage ?: "Gagal memutar Short"
+                        }.onFailure {
+                            isBuffering = false
+                            activeError = error.localizedMessage ?: "Gagal memutar Short"
+                        }
+                    }
+                    return
+                }
+
                 isBuffering = false
                 activeError = error.localizedMessage ?: "Gagal memutar Short"
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
+            prefetchJob?.cancel()
             exoPlayer.removeListener(listener)
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
@@ -338,18 +462,27 @@ fun ShortsScreen(
             ?: detail.audioTracks.firstOrNull()
         val effectiveAudioUrl = audio?.url ?: preferred?.audioUrl
 
+        // Prefer YouTube HLS manifest first on Shorts (eliminates itag=140 HTTP 403, Invalid NAL, EOF & 416 loop bugs!)
+        val hlsUrl = detail.hlsUrl
+        val hasHls = !hlsUrl.isNullOrBlank()
+        activeQualityLabel = if (hasHls) "HD" else ShortsMediaCache.qualityBadge(preferred)
+
         val source = when {
+            hasHls -> HlsMediaSource.Factory(uncachedDataSourceFactory)
+                .setLoadErrorHandlingPolicy(fastFailPolicy)
+                .createMediaSource(MediaItem.fromUri(hlsUrl))
             preferred != null && !preferred.isMuxed && !effectiveAudioUrl.isNullOrBlank() -> {
-                val vSrc = ProgressiveMediaSource.Factory(dataSourceFactory)
+                val vSrc = ProgressiveMediaSource.Factory(uncachedDataSourceFactory)
+                    .setLoadErrorHandlingPolicy(fastFailPolicy)
                     .createMediaSource(MediaItem.fromUri(preferred.videoUrl))
-                val aSrc = ProgressiveMediaSource.Factory(dataSourceFactory)
+                val aSrc = ProgressiveMediaSource.Factory(uncachedDataSourceFactory)
+                    .setLoadErrorHandlingPolicy(fastFailPolicy)
                     .createMediaSource(MediaItem.fromUri(effectiveAudioUrl))
                 MergingMediaSource(false, vSrc, aSrc)
             }
-            preferred != null -> ProgressiveMediaSource.Factory(dataSourceFactory)
+            preferred != null -> ProgressiveMediaSource.Factory(uncachedDataSourceFactory)
+                .setLoadErrorHandlingPolicy(fastFailPolicy)
                 .createMediaSource(MediaItem.fromUri(preferred.videoUrl))
-            !detail.hlsUrl.isNullOrBlank() -> HlsMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(MediaItem.fromUri(detail.hlsUrl))
             else -> null
         }
 
@@ -376,8 +509,13 @@ fun ShortsScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = Color.White)
-                        Spacer(modifier = Modifier.height(12.dp))
+                        FekaMascot(
+                            size = 86.dp,
+                            mood = ChompCatMood.LOADING,
+                            bodyColor = Color.White,
+                            detailColor = Color.Black
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = "Memuat Shorts...",
                             color = Color.White,
@@ -416,7 +554,7 @@ fun ShortsScreen(
                 }
             }
 
-            state.items.isNotEmpty() -> {
+            state.items.isNotEmpty() -> key(state.refreshGeneration) {
                 val safeInitial = state.activeIndex.coerceIn(0, (state.items.size - 1).coerceAtLeast(0))
                 val pagerState = rememberPagerState(initialPage = safeInitial) { state.items.size }
                 val currentItem = state.items.getOrNull(pagerState.currentPage)
@@ -428,13 +566,14 @@ fun ShortsScreen(
                         FeedStore.loadMoreShorts()
                     }
 
-                    // Prefetch next Short's metadata & opening bytes (capped cache keeps RAM light)
+                    // Cancel stale background prefetch to prevent buffer/thread buildup during fast scrolls!
+                    prefetchJob?.cancel()
                     val next1 = state.items.getOrNull(idx + 1)
                     if (next1 != null) {
-                        launch {
+                        prefetchJob = launch {
                             val d1 = detailCache[next1.url]
                                 ?: YouTubeRepository.getVideoDetail(next1.url).getOrNull()?.also {
-                                    if (detailCache.size >= 12) {
+                                    if (detailCache.size >= 8) {
                                         detailCache.keys.firstOrNull()?.let(detailCache::remove)
                                     }
                                     detailCache[next1.url] = it
@@ -452,8 +591,12 @@ fun ShortsScreen(
                     isPausedByUser = false
                     activeError = null
                     isBuffering = true
+                    activeQualityLabel = null
                     progressState.floatValue = 0f
                     triedHlsForUrl = null
+                    retryOnceForUrl = null
+                    bypassCacheForUrl = null
+                    fallbackStepForUrl = null
                     activeUrlLoaded = url
 
                     exoPlayer.stop()
@@ -470,7 +613,7 @@ fun ShortsScreen(
 
                     detailResult
                         .onSuccess { detail ->
-                            if (detailCache.size >= 12) {
+                            if (detailCache.size >= 8) {
                                 detailCache.keys.firstOrNull()?.let(detailCache::remove)
                             }
                             detailCache[url] = detail
@@ -527,7 +670,7 @@ fun ShortsScreen(
                             val thumbReq = remember(item.thumbnailUrl, context) {
                                 ImageRequest.Builder(context)
                                     .data(item.thumbnailUrl)
-                                    .size(720, 1280)
+                                    .size(540, 960)
                                     .crossfade(false)
                                     .build()
                             }
@@ -545,6 +688,7 @@ fun ShortsScreen(
                                     PlayerView(ctx).apply {
                                         player = exoPlayer
                                         useController = false
+                                        keepScreenOn = true
                                         resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                         setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                                         layoutParams = ViewGroup.LayoutParams(
@@ -555,6 +699,10 @@ fun ShortsScreen(
                                 },
                                 update = { pv ->
                                     if (pv.player !== exoPlayer) pv.player = exoPlayer
+                                },
+                                onRelease = { pv ->
+                                    // Detach ExoPlayer surface cleanly to stop QC2GrallocBuffer leaks across swipes!
+                                    pv.player = null
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -624,12 +772,13 @@ fun ShortsScreen(
                                     }
                                 }
                                 isBuffering && !isPausedByUser -> {
-                                    CircularProgressIndicator(
-                                        color = Color.White,
-                                        strokeWidth = 3.dp,
-                                        modifier = Modifier
-                                            .size(42.dp)
-                                            .align(Alignment.Center)
+                                    FekaMascot(
+                                        size = 64.dp,
+                                        mood = ChompCatMood.LOADING,
+                                        interactive = false,
+                                        bodyColor = Color.White,
+                                        detailColor = Color.Black,
+                                        modifier = Modifier.align(Alignment.Center)
                                     )
                                 }
                                 isPausedByUser -> {
@@ -706,12 +855,31 @@ fun ShortsScreen(
                                 )
 
                                 val views = detail?.viewCount?.takeIf { it > 0 } ?: item.viewCount
-                                if (views > 0) {
-                                    Text(
-                                        text = "${formatCount(views)} views",
-                                        color = Color(0xCCFFFFFF),
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (views > 0) {
+                                        Text(
+                                            text = "${formatCount(views)} views",
+                                            color = Color(0xCCFFFFFF),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                    if (isCurrentPage && !activeQualityLabel.isNullOrBlank()) {
+                                        Surface(
+                                            color = Color(0x55FFFFFF),
+                                            shape = RoundedCornerShape(5.dp)
+                                        ) {
+                                            Text(
+                                                text = activeQualityLabel.orEmpty(),
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -782,6 +950,13 @@ fun ShortsScreen(
                         if (isCurrentPage) {
                             ShortsProgressBar(
                                 progressState = progressState,
+                                onSeekFraction = { frac ->
+                                    val dur = exoPlayer.duration
+                                    if (dur > 0L) {
+                                        exoPlayer.seekTo((dur * frac.coerceIn(0f, 1f)).toLong())
+                                        progressState.floatValue = frac.coerceIn(0f, 1f)
+                                    }
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .align(Alignment.BottomCenter)
@@ -813,71 +988,75 @@ fun ShortsScreen(
             }
         }
 
-        // Floating top bar
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
-                .align(Alignment.TopCenter)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+        // Minimal clean top overlay: subtle topic pill left + crisp translucent icon pills right
+        if (!state.activeTopicLabel.isNullOrBlank()) {
+            Surface(
+                color = Color(0x66000000),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                    .statusBarsPadding()
+                    .padding(start = 14.dp, top = 14.dp)
+                    .align(Alignment.TopStart)
+                    .clickable { FeedStore.ensureShortsLoaded(forceRefresh = true) }
             ) {
-                Surface(
-                    color = Color(0xFFE53935),
-                    shape = RoundedCornerShape(9.dp),
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clickable { FeedStore.ensureShortsLoaded(forceRefresh = true) }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bolt,
-                            contentDescription = "Refresh Shorts",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-
-                ModePillSwitcher(
-                    isShortsSelected = true,
-                    onSelectVideo = onSwitchToVideo,
-                    onSelectShorts = { FeedStore.ensureShortsLoaded(forceRefresh = true) }
+                Text(
+                    text = state.activeTopicLabel.orEmpty(),
+                    color = Color(0xEEFFFFFF),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
+        }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AnimatedVisibility(
-                    visible = state.isLoadingMore,
-                    enter = fadeIn(tween(320, easing = KiloMotion.Enter)),
-                    exit = fadeOut(tween(260, easing = KiloMotion.Exit))
-                ) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .padding(end = 4.dp)
-                    )
-                }
-                IconButton(onClick = { FeedStore.ensureShortsLoaded(forceRefresh = true) }) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .statusBarsPadding()
+                .padding(end = 12.dp, top = 10.dp)
+                .align(Alignment.TopEnd)
+        ) {
+            AnimatedVisibility(
+                visible = state.isLoadingMore,
+                enter = fadeIn(tween(320, easing = KiloMotion.Enter)),
+                exit = fadeOut(tween(260, easing = KiloMotion.Exit))
+            ) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Surface(
+                color = Color(0x66000000),
+                shape = CircleShape,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clickable { FeedStore.ensureShortsLoaded(forceRefresh = true) }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     AnimatedRefreshIcon(
                         isSpinning = state.isLoading,
                         contentDescription = "Muat ulang Shorts",
                         tint = Color.White,
-                        size = 22.dp
+                        size = 20.dp
                     )
                 }
-                IconButton(onClick = onOpenSearch) {
+            }
+            Surface(
+                color = Color(0x66000000),
+                shape = CircleShape,
+                modifier = Modifier
+                    .size(38.dp)
+                    .clickable(onClick = onOpenSearch)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = "Cari video",
-                        tint = Color.White
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -1043,14 +1222,34 @@ fun ShortsScreen(
 @Composable
 private fun ShortsProgressBar(
     progressState: State<Float>,
+    onSeekFraction: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LinearProgressIndicator(
-        progress = { progressState.value },
-        color = Color(0xFFFF3B30),
-        trackColor = Color(0x44FFFFFF),
-        modifier = modifier.height(2.dp)
-    )
+    Box(
+        modifier = modifier
+            .height(22.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    if (size.width > 0) onSeekFraction(offset.x / size.width.toFloat())
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    if (size.width > 0) onSeekFraction(change.position.x / size.width.toFloat())
+                }
+            },
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        LinearProgressIndicator(
+            progress = { progressState.value },
+            color = Color(0xFFFF3B30),
+            trackColor = Color(0x55FFFFFF),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+        )
+    }
 }
 
 @Composable
@@ -1066,25 +1265,26 @@ private fun ShortsActionButton(
         modifier = Modifier.clickable(onClick = onClick)
     ) {
         Surface(
-            color = Color(0x66000000),
+            color = Color(0x78000000),
             shape = CircleShape,
-            modifier = Modifier.size(42.dp)
+            modifier = Modifier.size(46.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 AnimatedPopIcon(
                     imageVector = icon,
                     contentDescription = label,
                     tint = tint,
-                    size = 21.dp,
+                    size = 23.dp,
                     trigger = trigger
                 )
             }
         }
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(3.dp))
         Text(
             text = label,
             color = Color.White,
-            style = MaterialTheme.typography.labelSmall
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium
         )
     }
 }

@@ -26,12 +26,25 @@ import kotlin.coroutines.resume
 @OptIn(UnstableApi::class)
 object ShortsMediaCache {
     private const val CACHE_DIR_NAME = "shorts_media_cache"
-    private const val MAX_CACHE_BYTES = 64L * 1024L * 1024L
-    private const val PREFETCH_VIDEO_BYTES = 1_536L * 1024L // 1.5 MB
-    private const val PREFETCH_AUDIO_BYTES = 512L * 1024L   // 512 KB
+    private const val MAX_CACHE_BYTES = 48L * 1024L * 1024L
+    private const val PREFETCH_VIDEO_BYTES = 1_536L * 1024L // 1.5 MB opening bytes
+    private const val PREFETCH_AUDIO_BYTES = 384L * 1024L   // 384 KB opening audio
 
     @Volatile
     private var cache: SimpleCache? = null
+
+    fun createUncachedDataSourceFactory(): DataSource.Factory {
+        return YoutubeChunkedDataSource.Factory(
+            OkHttpDataSource.Factory(OkHttpDownloader.playbackClient)
+        )
+    }
+
+    /** Remove potentially corrupted cached entries for a given URL after a ParserException. */
+    fun evictUrl(context: Context, url: String) {
+        runCatching {
+            getOrCreateCache(context).removeResource(url)
+        }
+    }
 
     private fun getOrCreateCache(context: Context): SimpleCache {
         return cache ?: synchronized(this) {
@@ -113,10 +126,48 @@ object ShortsMediaCache {
         }
     }
 
+    /**
+     * Effective quality tier measured by short side so vertical 9:16 Shorts
+     * (720x1280 = 720p, 1080x1920 = 1080p) are never misclassified as >1080p
+     * and downgraded to 360x640!
+     */
+    fun effectiveQuality(opt: VideoStreamOption): Int {
+        return when {
+            opt.width > 0 && opt.height > 0 -> minOf(opt.width, opt.height)
+            opt.height >= 1800 -> 1080
+            opt.height >= 1200 -> 720
+            opt.height >= 800 -> 480
+            else -> opt.height
+        }
+    }
+
+    fun qualityBadge(opt: VideoStreamOption?): String? {
+        if (opt == null) return null
+        val q = effectiveQuality(opt)
+        if (q <= 0) return null
+        val fpsSuffix = if (opt.fps > 30) "${opt.fps}" else ""
+        return "${q}p$fpsSuffix"
+    }
+
     fun pickPreferredStream(detail: VideoDetail): VideoStreamOption? {
-        return detail.streamOptions.firstOrNull { !it.isMuxed && it.height in 480..720 }
-            ?: detail.streamOptions.firstOrNull { !it.isMuxed && it.height in 360..1080 }
-            ?: detail.streamOptions.firstOrNull { it.height <= 1080 }
+        val targetQ = AppSettingsManager.settings.value.defaultQuality.coerceIn(480, 1080)
+        val adaptive = detail.streamOptions.filter { !it.isMuxed }
+        val pool = if (adaptive.isNotEmpty()) adaptive else detail.streamOptions
+
+        // Prefer streams at or just below targetQ (default 720p or 1080p), picking highest quality & fps
+        val hdCap = maxOf(targetQ, 720)
+        return pool
+            .filter { effectiveQuality(it) in 720..1080 }
+            .sortedWith(
+                compareByDescending<VideoStreamOption> { if (effectiveQuality(it) <= hdCap) 1 else 0 }
+                    .thenByDescending { effectiveQuality(it) }
+                    .thenByDescending { it.fps }
+            )
+            .firstOrNull()
+            ?: pool
+                .filter { effectiveQuality(it) >= 480 }
+                .maxByOrNull { effectiveQuality(it) * 10 + (if (it.fps > 30) 1 else 0) }
+            ?: pool.maxByOrNull { effectiveQuality(it) }
             ?: detail.streamOptions.firstOrNull()
     }
 }

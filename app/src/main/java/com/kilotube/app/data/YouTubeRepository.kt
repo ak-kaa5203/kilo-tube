@@ -184,7 +184,8 @@ object YouTubeRepository {
                                 fps = vs.fps,
                                 videoUrl = vs.content,
                                 audioUrl = bestAudio.content,
-                                isMuxed = false
+                                isMuxed = false,
+                                width = vs.width
                             )
                         )
                     }
@@ -204,7 +205,8 @@ object YouTubeRepository {
                         fps = vs.fps,
                         videoUrl = vs.content,
                         audioUrl = null,
-                        isMuxed = true
+                        isMuxed = true,
+                        width = vs.width
                     )
                 )
             }

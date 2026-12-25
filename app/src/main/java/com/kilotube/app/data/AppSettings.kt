@@ -18,6 +18,34 @@ enum class AppThemeMode(val prefValue: String) {
     }
 }
 
+enum class AppColorPalette(val prefValue: String, val label: String) {
+    DEFAULT("default", "Default"),
+    DYNAMIC("dynamic", "Sistem"),
+    COFFEE("coffee", "Kopi"),
+    VIOLET("violet", "Violet"),
+    EMERALD("emerald", "Mint"),
+    AMBER("amber", "Amber");
+
+    companion object {
+        fun fromPref(value: String?): AppColorPalette =
+            entries.firstOrNull { it.prefValue == value } ?: DEFAULT
+    }
+}
+
+enum class AvatarEffect(val prefValue: String, val label: String) {
+    CAT_EARS("cat_ears", "Telinga"),
+    SPIN_RING("spin_ring", "Cincin"),
+    ORBIT_STARS("orbit_stars", "Bintang"),
+    PULSE_AURA("pulse_aura", "Aura"),
+    HALO("halo", "Halo"),
+    NONE("none", "Polos");
+
+    companion object {
+        fun fromPref(value: String?): AvatarEffect =
+            entries.firstOrNull { it.prefValue == value } ?: CAT_EARS
+    }
+}
+
 val ALL_SPONSOR_CATEGORIES = listOf(
     "sponsor" to "Sponsor",
     "intro" to "Intro",
@@ -43,6 +71,8 @@ enum class EqPreset(val index: Int, val label: String) {
 
 data class AppSettings(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val colorPalette: AppColorPalette = AppColorPalette.DEFAULT,
+    val avatarEffect: AvatarEffect = AvatarEffect.CAT_EARS,
     val defaultQuality: Int = 720,
     val sponsorBlockEnabled: Boolean = true,
     val sponsorCategories: Set<String> = DEFAULT_SPONSOR_CATEGORIES,
@@ -61,6 +91,8 @@ data class AppSettings(
 object AppSettingsManager {
     private const val PREFS_NAME = "kilotube_app_prefs"
     private const val KEY_THEME = "pref_theme_mode"
+    private const val KEY_PALETTE = "pref_color_palette"
+    private const val KEY_AVATAR_EFFECT = "pref_avatar_effect"
     private const val KEY_QUALITY = "pref_default_quality"
     private const val KEY_SPONSORBLOCK = "pref_sponsorblock_enabled"
     private const val KEY_SPONSOR_CATS = "pref_sponsorblock_categories"
@@ -88,6 +120,8 @@ object AppSettingsManager {
             ?: DEFAULT_SPONSOR_CATEGORIES
         _settings.value = AppSettings(
             themeMode = AppThemeMode.fromPref(prefs.getString(KEY_THEME, AppThemeMode.SYSTEM.prefValue)),
+            colorPalette = AppColorPalette.fromPref(prefs.getString(KEY_PALETTE, AppColorPalette.DEFAULT.prefValue)),
+            avatarEffect = AvatarEffect.fromPref(prefs.getString(KEY_AVATAR_EFFECT, AvatarEffect.CAT_EARS.prefValue)),
             defaultQuality = prefs.getInt(KEY_QUALITY, 720),
             sponsorBlockEnabled = prefs.getBoolean(KEY_SPONSORBLOCK, true),
             sponsorCategories = savedCats,
@@ -107,6 +141,16 @@ object AppSettingsManager {
     fun setThemeMode(mode: AppThemeMode) {
         _settings.update { it.copy(themeMode = mode) }
         save { putString(KEY_THEME, mode.prefValue) }
+    }
+
+    fun setColorPalette(palette: AppColorPalette) {
+        _settings.update { it.copy(colorPalette = palette) }
+        save { putString(KEY_PALETTE, palette.prefValue) }
+    }
+
+    fun setAvatarEffect(effect: AvatarEffect) {
+        _settings.update { it.copy(avatarEffect = effect) }
+        save { putString(KEY_AVATAR_EFFECT, effect.prefValue) }
     }
 
     fun setDefaultQuality(height: Int) {

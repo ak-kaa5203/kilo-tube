@@ -77,9 +77,12 @@ class MainActivity : ComponentActivity() {
             val appSettings by AppSettingsManager.settings.collectAsState()
             val appStrings = stringsFor(currentLang)
             CompositionLocalProvider(LocalAppStrings provides appStrings) {
-                KiloTubeTheme(themeMode = appSettings.themeMode) {
+                KiloTubeTheme(
+                    themeMode = appSettings.themeMode,
+                    colorPalette = appSettings.colorPalette
+                ) {
                     Surface(modifier = Modifier.fillMaxSize()) {
-                        KiloTubeNavHost(activity = this)
+                        KiloTubeNavHost(activity = this@MainActivity)
                     }
                 }
             }

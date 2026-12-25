@@ -27,6 +27,8 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.foundation.layout.width
 import com.kilotube.app.data.VideoPlayerController
+import com.kilotube.app.ui.components.ChompCatMood
+import com.kilotube.app.ui.components.FekaMascot
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -269,7 +271,7 @@ fun PlaylistScreen(
             when {
                 isLoading && videos.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
+                        FekaMascot(size = 82.dp, mood = ChompCatMood.LOADING)
                     }
                 }
 

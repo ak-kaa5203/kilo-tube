@@ -28,6 +28,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VideoLibrary
+import com.kilotube.app.data.AppSettingsManager
+import com.kilotube.app.data.AvatarEffect
+import com.kilotube.app.ui.components.AvatarWithEffect
+import com.kilotube.app.ui.components.ChompCatMood
+import com.kilotube.app.ui.components.FekaMascot
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -119,6 +124,7 @@ fun HomeScreen(
     val scope = rememberCoroutineScope()
     val session by SessionManager.session.collectAsState()
     val currentLang by AppLanguageManager.language.collectAsState()
+    val appSettings by AppSettingsManager.settings.collectAsState()
     val feedState by FeedStore.home.collectAsState()
     val categories = if (session.isLoggedIn) LOGGED_IN_CATEGORIES else GUEST_CATEGORIES
     var showAccountSheet by remember { mutableStateOf(false) }
@@ -231,29 +237,34 @@ fun HomeScreen(
                         )
                     }
                     if (session.isLoggedIn) {
-                        Box(
+                        AvatarWithEffect(
+                            avatarSize = 32.dp,
+                            effect = appSettings.avatarEffect,
                             modifier = Modifier
-                                .padding(end = 10.dp, start = 4.dp)
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer)
-                                .clickable { showAccountSheet = true },
-                            contentAlignment = Alignment.Center
+                                .padding(end = 6.dp, start = 2.dp)
+                                .clickable { showAccountSheet = true }
                         ) {
-                            if (!session.avatarUrl.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = session.avatarUrl,
-                                    contentDescription = "Akun",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Text(
-                                    text = session.accountName.ifBlank { "Y" }.take(1).uppercase(),
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (!session.avatarUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = session.avatarUrl,
+                                        contentDescription = "Akun",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text(
+                                        text = session.accountName.ifBlank { "Y" }.take(1).uppercase(),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -383,8 +394,8 @@ fun HomeScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator()
-                                Spacer(modifier = Modifier.height(12.dp))
+                                FekaMascot(size = 86.dp, mood = ChompCatMood.LOADING)
+                                Spacer(modifier = Modifier.height(10.dp))
                                 Text(
                                     text = "${s.loadingCategory} ${homeCategoryLabel(feedState.selectedCategory, s)}...",
                                     style = MaterialTheme.typography.bodyMedium,
@@ -402,6 +413,8 @@ fun HomeScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                FekaMascot(size = 82.dp, mood = ChompCatMood.ERROR)
+                                Spacer(modifier = Modifier.height(10.dp))
                                 Text(
                                     text = s.loadFailedTitle,
                                     style = MaterialTheme.typography.titleMedium,
@@ -440,6 +453,7 @@ fun HomeScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                FekaMascot(size = 80.dp, mood = ChompCatMood.IDLE)
                                 Text(
                                     text = when (currentLang.code) {
                                         "en" -> "No subscribed channels are live right now"
@@ -514,27 +528,37 @@ fun HomeScreen(
                     .padding(bottom = 28.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center
+                    AvatarWithEffect(
+                        avatarSize = 52.dp,
+                        effect = appSettings.avatarEffect,
+                        modifier = Modifier.clickable {
+                            // Quick tap to cycle Discord-style avatar effect live!
+                            val entries = AvatarEffect.entries
+                            val next = entries[(entries.indexOf(appSettings.avatarEffect) + 1) % entries.size]
+                            AppSettingsManager.setAvatarEffect(next)
+                        }
                     ) {
-                        if (!session.avatarUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = session.avatarUrl,
-                                contentDescription = session.accountName,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Text(
-                                text = session.accountName.ifBlank { "Y" }.take(1).uppercase(),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!session.avatarUrl.isNullOrBlank()) {
+                                AsyncImage(
+                                    model = session.avatarUrl,
+                                    contentDescription = session.accountName,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(
+                                    text = session.accountName.ifBlank { "Y" }.take(1).uppercase(),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.width(14.dp))

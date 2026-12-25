@@ -49,25 +49,6 @@ fun VideoStageLoader(
 ) {
     val transition = rememberInfiniteTransition(label = "videoStageLoader")
 
-    val pulseScale by transition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.28f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1350, easing = KiloMotion.Standard),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulseScale"
-    )
-    val pulseAlpha by transition.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1350, easing = KiloMotion.Standard),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulseAlpha"
-    )
-
     val bar1 by transition.animateFloat(
         initialValue = 0.35f,
         targetValue = 1f,
@@ -104,48 +85,28 @@ fun VideoStageLoader(
         contentAlignment = Alignment.Center
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(72.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .graphicsLayer {
-                            scaleX = pulseScale
-                            scaleY = pulseScale
-                            alpha = pulseAlpha
-                        }
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            }
+            FekaMascot(
+                size = 76.dp,
+                mood = ChompCatMood.LOADING,
+                interactive = false,
+                bodyColor = Color.White,
+                detailColor = Color(0xFF0D0D12)
+            )
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.height(16.dp)
+                modifier = Modifier.height(14.dp)
             ) {
                 listOf(bar1, bar2, bar3, bar4).forEach { heightFrac ->
                     Box(
                         modifier = Modifier
                             .width(4.dp)
-                            .height((16f * heightFrac).dp)
+                            .height((14f * heightFrac).dp)
                             .clip(RoundedCornerShape(50))
-                            .background(MaterialTheme.colorScheme.primary)
+                            .background(Color.White.copy(alpha = 0.85f))
                     )
                 }
             }

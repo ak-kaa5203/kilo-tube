@@ -46,7 +46,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import com.kilotube.app.data.ALL_SPONSOR_CATEGORIES
+import com.kilotube.app.data.AppColorPalette
+import com.kilotube.app.data.AvatarEffect
 import com.kilotube.app.data.AppLanguageManager
 import com.kilotube.app.data.AppSettingsManager
 import com.kilotube.app.data.AppThemeMode
@@ -109,6 +113,114 @@ fun AppSettingsSheet(
                         FilterChip(
                             selected = settings.themeMode == mode,
                             onClick = { AppSettingsManager.setThemeMode(mode) },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    when (currentLang.code) {
+                        "en" -> "Color Palette"
+                        "ja" -> "カラーパレット"
+                        else -> "Palet Warna"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AppColorPalette.entries.forEach { pal ->
+                        val label = when (pal) {
+                            AppColorPalette.DYNAMIC -> when (currentLang.code) {
+                                "en" -> "System"
+                                "ja" -> "システム"
+                                else -> "Sistem"
+                            }
+                            AppColorPalette.COFFEE -> when (currentLang.code) {
+                                "en" -> "Coffee"
+                                "ja" -> "コーヒー"
+                                else -> "Kopi"
+                            }
+                            else -> pal.label
+                        }
+                        FilterChip(
+                            selected = settings.colorPalette == pal,
+                            onClick = { AppSettingsManager.setColorPalette(pal) },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            // Discord-style Customizable Avatar Decoration with live preview
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    AvatarWithEffect(
+                        avatarSize = 36.dp,
+                        effect = settings.avatarEffect
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "F",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    Column {
+                        Text(
+                            when (currentLang.code) {
+                                "en" -> "Avatar Effect"
+                                "ja" -> "アバターデコレーション"
+                                else -> "Efek Foto Profil"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            when (currentLang.code) {
+                                "en" -> "Animated decoration behind your profile photo"
+                                "ja" -> "プロフィールアイコン背面のアニメーション"
+                                else -> "Animasi lucu di belakang foto profil"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AvatarEffect.entries.forEach { fx ->
+                        val label = when (currentLang.code) {
+                            "en" -> when (fx) {
+                                AvatarEffect.CAT_EARS -> "Cat Ears"
+                                AvatarEffect.SPIN_RING -> "Ring"
+                                AvatarEffect.ORBIT_STARS -> "Orbit"
+                                AvatarEffect.PULSE_AURA -> "Aura"
+                                AvatarEffect.HALO -> "Halo"
+                                AvatarEffect.NONE -> "None"
+                            }
+                            "ja" -> when (fx) {
+                                AvatarEffect.CAT_EARS -> "猫耳"
+                                AvatarEffect.SPIN_RING -> "リング"
+                                AvatarEffect.ORBIT_STARS -> "星"
+                                AvatarEffect.PULSE_AURA -> "オーラ"
+                                AvatarEffect.HALO -> "ヘイロー"
+                                AvatarEffect.NONE -> "なし"
+                            }
+                            else -> fx.label
+                        }
+                        FilterChip(
+                            selected = settings.avatarEffect == fx,
+                            onClick = { AppSettingsManager.setAvatarEffect(fx) },
                             label = { Text(label, style = MaterialTheme.typography.labelSmall) }
                         )
                     }
