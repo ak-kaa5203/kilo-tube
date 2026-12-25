@@ -12,7 +12,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.kilotube.app.data.AppSettingsManager
+import com.kilotube.app.data.MascotAnimPref
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,11 +77,22 @@ fun FekaMascot(
     bodyColor: Color = MaterialTheme.colorScheme.onBackground,
     detailColor: Color = MaterialTheme.colorScheme.background
 ) {
-    var activeAnim by remember(mood, anim) {
+    val appSettings by AppSettingsManager.settings.collectAsState()
+    val preferred = appSettings.mascotAnimPref
+    var activeAnim by remember(mood, anim, preferred) {
         mutableStateOf(
             when {
                 anim != ChompCatAnim.RANDOM -> anim
                 mood == ChompCatMood.ERROR -> ChompCatAnim.WIGGLE
+                preferred != MascotAnimPref.RANDOM -> when (preferred) {
+                    MascotAnimPref.BOUNCE -> ChompCatAnim.BOUNCE
+                    MascotAnimPref.WIGGLE -> ChompCatAnim.WIGGLE
+                    MascotAnimPref.PEEK -> ChompCatAnim.PEEK
+                    MascotAnimPref.ZOOMIES -> ChompCatAnim.ZOOMIES
+                    MascotAnimPref.SLEEPY -> ChompCatAnim.SLEEPY
+                    MascotAnimPref.SPIN -> ChompCatAnim.SPIN
+                    MascotAnimPref.RANDOM -> ChompCatAnim.BOUNCE
+                }
                 mood == ChompCatMood.IDLE -> if (Random.nextBoolean()) ChompCatAnim.SLEEPY else ChompCatAnim.WIGGLE
                 else -> ChompCatAnim.playable.random()
             }
@@ -769,5 +783,35 @@ fun ChompCatSwipeRunner(
                 }
             }
         }
+    }
+}
+
+/**
+ * Alternative monochrome expanding circle "Portal" transition for FekaStudio.
+ */
+@Composable
+fun PortalSwipeTransition(
+    progress: Float,
+    modifier: Modifier = Modifier
+) {
+    val p = progress.coerceIn(0f, 1f)
+    if (p <= 0.01f || p >= 0.99f) return
+    val arc = sin(p * PI).toFloat()
+
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val maxR = size.maxDimension * 0.72f
+        drawCircle(
+            color = Color.Black.copy(alpha = arc * 0.85f),
+            radius = maxR * (0.15f + arc * 0.85f),
+            center = Offset(cx, cy)
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = arc * 0.65f),
+            radius = maxR * (0.15f + arc * 0.85f),
+            center = Offset(cx, cy),
+            style = Stroke(width = 4.dp.toPx() * arc)
+        )
     }
 }

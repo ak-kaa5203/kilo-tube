@@ -46,6 +46,46 @@ enum class AvatarEffect(val prefValue: String, val label: String) {
     }
 }
 
+enum class ProfileBannerStyle(val prefValue: String, val label: String) {
+    CHOMPCAT("chompcat", "ChompCat"),
+    AURORA("aurora", "Aurora"),
+    COFFEE("coffee", "Kopi"),
+    SUNSET("sunset", "Sunset"),
+    MONO_DOTS("mono_dots", "Minimal"),
+    NONE("none", "Polos");
+
+    companion object {
+        fun fromPref(value: String?): ProfileBannerStyle =
+            entries.firstOrNull { it.prefValue == value } ?: CHOMPCAT
+    }
+}
+
+enum class SwipeTransitionStyle(val prefValue: String, val label: String) {
+    CHOMPCAT("chompcat", "ChompCat"),
+    PORTAL("portal", "Portal"),
+    MINIMAL("minimal", "Halus");
+
+    companion object {
+        fun fromPref(value: String?): SwipeTransitionStyle =
+            entries.firstOrNull { it.prefValue == value } ?: CHOMPCAT
+    }
+}
+
+enum class MascotAnimPref(val prefValue: String, val label: String) {
+    RANDOM("random", "Acak"),
+    BOUNCE("bounce", "Lompat"),
+    WIGGLE("wiggle", "Goyang"),
+    PEEK("peek", "Ngintip"),
+    ZOOMIES("zoomies", "Lari"),
+    SLEEPY("sleepy", "Ngantuk"),
+    SPIN("spin", "Mutar");
+
+    companion object {
+        fun fromPref(value: String?): MascotAnimPref =
+            entries.firstOrNull { it.prefValue == value } ?: RANDOM
+    }
+}
+
 val ALL_SPONSOR_CATEGORIES = listOf(
     "sponsor" to "Sponsor",
     "intro" to "Intro",
@@ -73,6 +113,11 @@ data class AppSettings(
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val colorPalette: AppColorPalette = AppColorPalette.DEFAULT,
     val avatarEffect: AvatarEffect = AvatarEffect.CAT_EARS,
+    val profileBannerStyle: ProfileBannerStyle = ProfileBannerStyle.CHOMPCAT,
+    val swipeTransitionStyle: SwipeTransitionStyle = SwipeTransitionStyle.CHOMPCAT,
+    val mascotAnimPref: MascotAnimPref = MascotAnimPref.RANDOM,
+    val showPeekMascot: Boolean = true,
+    val rydEnabled: Boolean = true,
     val defaultQuality: Int = 720,
     val sponsorBlockEnabled: Boolean = true,
     val sponsorCategories: Set<String> = DEFAULT_SPONSOR_CATEGORIES,
@@ -93,6 +138,11 @@ object AppSettingsManager {
     private const val KEY_THEME = "pref_theme_mode"
     private const val KEY_PALETTE = "pref_color_palette"
     private const val KEY_AVATAR_EFFECT = "pref_avatar_effect"
+    private const val KEY_BANNER_STYLE = "pref_profile_banner"
+    private const val KEY_SWIPE_STYLE = "pref_swipe_transition"
+    private const val KEY_MASCOT_ANIM = "pref_mascot_anim"
+    private const val KEY_SHOW_PEEK = "pref_show_peek_mascot"
+    private const val KEY_RYD = "pref_ryd_enabled"
     private const val KEY_QUALITY = "pref_default_quality"
     private const val KEY_SPONSORBLOCK = "pref_sponsorblock_enabled"
     private const val KEY_SPONSOR_CATS = "pref_sponsorblock_categories"
@@ -122,6 +172,11 @@ object AppSettingsManager {
             themeMode = AppThemeMode.fromPref(prefs.getString(KEY_THEME, AppThemeMode.SYSTEM.prefValue)),
             colorPalette = AppColorPalette.fromPref(prefs.getString(KEY_PALETTE, AppColorPalette.DEFAULT.prefValue)),
             avatarEffect = AvatarEffect.fromPref(prefs.getString(KEY_AVATAR_EFFECT, AvatarEffect.CAT_EARS.prefValue)),
+            profileBannerStyle = ProfileBannerStyle.fromPref(prefs.getString(KEY_BANNER_STYLE, ProfileBannerStyle.CHOMPCAT.prefValue)),
+            swipeTransitionStyle = SwipeTransitionStyle.fromPref(prefs.getString(KEY_SWIPE_STYLE, SwipeTransitionStyle.CHOMPCAT.prefValue)),
+            mascotAnimPref = MascotAnimPref.fromPref(prefs.getString(KEY_MASCOT_ANIM, MascotAnimPref.RANDOM.prefValue)),
+            showPeekMascot = prefs.getBoolean(KEY_SHOW_PEEK, true),
+            rydEnabled = prefs.getBoolean(KEY_RYD, true),
             defaultQuality = prefs.getInt(KEY_QUALITY, 720),
             sponsorBlockEnabled = prefs.getBoolean(KEY_SPONSORBLOCK, true),
             sponsorCategories = savedCats,
@@ -151,6 +206,31 @@ object AppSettingsManager {
     fun setAvatarEffect(effect: AvatarEffect) {
         _settings.update { it.copy(avatarEffect = effect) }
         save { putString(KEY_AVATAR_EFFECT, effect.prefValue) }
+    }
+
+    fun setProfileBannerStyle(style: ProfileBannerStyle) {
+        _settings.update { it.copy(profileBannerStyle = style) }
+        save { putString(KEY_BANNER_STYLE, style.prefValue) }
+    }
+
+    fun setSwipeTransitionStyle(style: SwipeTransitionStyle) {
+        _settings.update { it.copy(swipeTransitionStyle = style) }
+        save { putString(KEY_SWIPE_STYLE, style.prefValue) }
+    }
+
+    fun setMascotAnimPref(pref: MascotAnimPref) {
+        _settings.update { it.copy(mascotAnimPref = pref) }
+        save { putString(KEY_MASCOT_ANIM, pref.prefValue) }
+    }
+
+    fun setShowPeekMascot(enabled: Boolean) {
+        _settings.update { it.copy(showPeekMascot = enabled) }
+        save { putBoolean(KEY_SHOW_PEEK, enabled) }
+    }
+
+    fun setRydEnabled(enabled: Boolean) {
+        _settings.update { it.copy(rydEnabled = enabled) }
+        save { putBoolean(KEY_RYD, enabled) }
     }
 
     fun setDefaultQuality(height: Int) {

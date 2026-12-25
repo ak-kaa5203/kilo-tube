@@ -24,7 +24,9 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.kilotube.app.data.AppSettingsManager
+import com.kilotube.app.data.SwipeTransitionStyle
 import com.kilotube.app.ui.components.ChompCatSwipeRunner
+import com.kilotube.app.ui.components.PortalSwipeTransition
 import com.kilotube.app.ui.theme.KiloMotion
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -201,13 +203,20 @@ fun KiloTubeNavHost(activity: MainActivity) {
                                 }
                             }
 
-                            // Silky Discord-style ChompCat leaping transition synced 1:1 with swipe/scroll progress!
+                            // Customizable FekaStudio swipe transition synced 1:1 with pager progress!
                             if (rawProgress in 0.01f..0.99f) {
-                                ChompCatSwipeRunner(
-                                    progress = rawProgress,
-                                    movingForward = movingForward,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                when (appSettings.swipeTransitionStyle) {
+                                    SwipeTransitionStyle.CHOMPCAT -> ChompCatSwipeRunner(
+                                        progress = rawProgress,
+                                        movingForward = movingForward,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    SwipeTransitionStyle.PORTAL -> PortalSwipeTransition(
+                                        progress = rawProgress,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    SwipeTransitionStyle.MINIMAL -> Unit
+                                }
                             }
                         }
                     }

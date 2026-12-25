@@ -44,6 +44,15 @@ import androidx.compose.material.icons.automirrored.rounded.Chat
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.RemoveRedEye
+import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.ThumbUpOffAlt
+import com.kilotube.app.ui.components.CreatorClipSheet
 import com.kilotube.app.ui.components.ChompCatMood
 import com.kilotube.app.ui.components.FekaMascot
 import com.kilotube.app.data.LocalAppStrings
@@ -101,9 +110,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -115,6 +127,7 @@ import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import com.kilotube.app.data.AudioTrackOption
 import com.kilotube.app.data.CommentItem
 import com.kilotube.app.data.FeedStore
 import com.kilotube.app.data.InnerTubeClient
@@ -205,8 +218,10 @@ fun ShortsScreen(
 
     val detailCache = remember { mutableStateMapOf<String, VideoDetail>() }
     val likedUrls = remember { mutableStateMapOf<String, Boolean>() }
+    val subscribedChannels = remember { mutableStateMapOf<String, Boolean>() }
     var isMuted by remember { mutableStateOf(false) }
     var isPausedByUser by remember { mutableStateOf(false) }
+    var isFastSpeedHold by remember { mutableStateOf(false) }
     var isLifecyclePaused by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
     var activeError by remember { mutableStateOf<String?>(null) }
@@ -217,6 +232,7 @@ fun ShortsScreen(
     var retryOnceForUrl by remember { mutableStateOf<String?>(null) }
     var bypassCacheForUrl by remember { mutableStateOf<String?>(null) }
     var fallbackStepForUrl by remember { mutableStateOf<Pair<String, Int>?>(null) }
+    var forcedOriginalAdaptiveForUrl by remember { mutableStateOf<String?>(null) }
     var prefetchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var reloadNonce by remember { mutableIntStateOf(0) }
     var showHeartBurst by remember { mutableStateOf(false) }
@@ -227,6 +243,7 @@ fun ShortsScreen(
     var commentsList by remember { mutableStateOf<List<CommentItem>>(emptyList()) }
     var commentsLoading by remember { mutableStateOf(false) }
     var saveTargetItem by remember { mutableStateOf<VideoCardItem?>(null) }
+    var clipTargetPair by remember { mutableStateOf<Pair<VideoCardItem, VideoDetail>?>(null) }
 
     fun toggleShortLike(item: VideoCardItem, forceLike: Boolean = false) {
         val currentlyLiked = likedUrls[item.url] == true
@@ -249,6 +266,35 @@ fun ShortsScreen(
             res.onFailure {
                 likedUrls[item.url] = currentlyLiked
                 toastMsg = "Gagal menyinkronkan Like"
+            }
+        }
+    }
+
+    fun toggleShortSubscribe(channelUrl: String?) {
+        if (channelUrl.isNullOrBlank()) return
+        if (!session.isLoggedIn) {
+            toastMsg = "Login dulu untuk Subscribe"
+            return
+        }
+        val channelId = Regex("channel/(UC[a-zA-Z0-9_-]+)").find(channelUrl)?.groupValues?.getOrNull(1)
+        if (channelId.isNullOrBlank()) {
+            onOpenChannel(channelUrl)
+            return
+        }
+        val currentlySub = subscribedChannels[channelId] == true
+        val nextSub = !currentlySub
+        subscribedChannels[channelId] = nextSub
+        scope.launch {
+            val res = if (nextSub) {
+                InnerTubeClient.subscribeChannel(session, channelId)
+            } else {
+                InnerTubeClient.unsubscribeChannel(session, channelId)
+            }
+            res.onSuccess {
+                toastMsg = if (nextSub) "Berhasil Subscribe!" else "Unsubscribe berhasil"
+            }.onFailure {
+                subscribedChannels[channelId] = currentlySub
+                toastMsg = "Gagal update langganan"
             }
         }
     }
@@ -298,8 +344,149 @@ fun ShortsScreen(
         }
     }
 
+    fun pickOriginalAudio(detail: VideoDetail): AudioTrackOption? =
+        detail.audioTracks.firstOrNull { it.isOriginal && !it.isDubbed }
+            ?: detail.audioTracks.firstOrNull { !it.isDubbed }
+            ?: detail.audioTracks.firstOrNull()
+
+    fun baseLangCode(tag: String?): String? =
+        tag?.trim()?.lowercase()?.split('-', '_')?.firstOrNull()?.takeIf { it.isNotBlank() && it != "und" }
+
+    fun applyOriginalAudioPreferences(detail: VideoDetail?) {
+        val origLang = baseLangCode(detail?.let { pickOriginalAudio(it) }?.languageTag)
+        val builder = exoPlayer.trackSelectionParameters
+            .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+        if (origLang != null) {
+            builder.setPreferredAudioLanguage(origLang)
+        } else {
+            builder.setPreferredAudioLanguages()
+        }
+        exoPlayer.trackSelectionParameters = builder.build()
+    }
+
+    fun isDubbedFormat(format: Format): Boolean {
+        val label = format.label.orEmpty().lowercase()
+        val id = format.id.orEmpty().lowercase()
+        return (format.roleFlags and C.ROLE_FLAG_DUB) != 0 ||
+            label.contains("dubbed") ||
+            label.contains("auto-dub") ||
+            label.contains("dubbing") ||
+            label.contains("terjemahan") ||
+            id.contains("dub")
+    }
+
+    fun isOriginalFormat(format: Format): Boolean {
+        if (isDubbedFormat(format)) return false
+        val label = format.label.orEmpty().lowercase()
+        val id = format.id.orEmpty().lowercase()
+        return label.contains("original") ||
+            label.contains("asli") ||
+            id.contains("original")
+    }
+
+    fun scoreHlsAudioFormat(format: Format, origLang: String?): Int {
+        var score = 0
+        val label = format.label.orEmpty().lowercase()
+        val lang = baseLangCode(format.language)
+        if (isOriginalFormat(format)) score += 1000
+        if (isDubbedFormat(format)) score -= 1000
+        if (label.contains("descriptive") || label.contains("audio description")) score -= 800
+        if ((format.roleFlags and C.ROLE_FLAG_MAIN) != 0) score += 40
+        if (origLang != null && lang != null) {
+            if (lang == origLang) {
+                score += 500
+            } else if (origLang != "en" && lang == "en") {
+                score -= 400
+            }
+        }
+        if ((format.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0) score += 5
+        if (format.bitrate > 0) score += (format.bitrate / 10_000).coerceIn(0, 4)
+        return score
+    }
+
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                val url = activeUrlLoaded ?: return
+                val detail = detailCache[url] ?: return
+                val origAudio = pickOriginalAudio(detail)
+                val origLang = baseLangCode(origAudio?.languageTag)
+                val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                if (audioGroups.isEmpty()) return
+
+                var bestGroup: Tracks.Group? = null
+                var bestIndex = -1
+                var bestScore = Int.MIN_VALUE
+                var bestFormat: Format? = null
+                var totalAudioTracks = 0
+                var hasOriginalMatch = false
+
+                for (group in audioGroups) {
+                    for (i in 0 until group.length) {
+                        totalAudioTracks++
+                        val fmt = group.getTrackFormat(i)
+                        val lang = baseLangCode(fmt.language)
+                        if (isOriginalFormat(fmt) || (origLang != null && lang == origLang && !isDubbedFormat(fmt))) {
+                            hasOriginalMatch = true
+                        }
+                        val score = scoreHlsAudioFormat(fmt, origLang)
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestGroup = group
+                            bestIndex = i
+                            bestFormat = fmt
+                        }
+                    }
+                }
+
+                // If HLS only carries dubbed/wrong-language audio on a multi-audio/dubbed video,
+                // switch immediately to adaptive video + verified ORIGINAL audio track!
+                val bestLang = bestFormat?.let { baseLangCode(it.language) }
+                val hasDubbedTrack = detail.audioTracks.any { it.isDubbed }
+                val hlsIsWrongLanguage = origLang != null && bestLang != null && bestLang != origLang
+                val hlsLooksDubbed = bestFormat != null && (isDubbedFormat(bestFormat) || hlsIsWrongLanguage)
+                val needsAdaptiveOriginalFallback =
+                    forcedOriginalAdaptiveForUrl != url &&
+                        origAudio != null &&
+                        (hasDubbedTrack || detail.audioTracks.size > 1) &&
+                        !hasOriginalMatch &&
+                        (hlsLooksDubbed || (hasDubbedTrack && totalAudioTracks == 1))
+
+                if (needsAdaptiveOriginalFallback) {
+                    val preferred = ShortsMediaCache.pickPreferredStream(detail)
+                    val targetVideo = preferred?.takeIf { !it.isMuxed }
+                        ?: detail.streamOptions.firstOrNull { !it.isMuxed && ShortsMediaCache.effectiveQuality(it) in 480..1080 }
+                    val non140OrigAudio = detail.audioTracks.firstOrNull {
+                        it.isOriginal && !it.isDubbed && !it.url.contains("itag=140")
+                    } ?: origAudio
+                    if (targetVideo != null && non140OrigAudio != null) {
+                        forcedOriginalAdaptiveForUrl = url
+                        activeQualityLabel = ShortsMediaCache.qualityBadge(targetVideo)
+                        applyOriginalAudioPreferences(detail)
+                        val vSrc = ProgressiveMediaSource.Factory(uncachedDataSourceFactory)
+                            .setLoadErrorHandlingPolicy(fastFailPolicy)
+                            .createMediaSource(MediaItem.fromUri(targetVideo.videoUrl))
+                        val aSrc = ProgressiveMediaSource.Factory(uncachedDataSourceFactory)
+                            .setLoadErrorHandlingPolicy(fastFailPolicy)
+                            .createMediaSource(MediaItem.fromUri(non140OrigAudio.url))
+                        exoPlayer.setMediaSource(MergingMediaSource(false, vSrc, aSrc))
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = !isPausedByUser && !isCoveredByOverlay && !isLifecyclePaused
+                        return
+                    }
+                }
+
+                // Multi-audio HLS: lock ExoPlayer onto the highest-scoring ORIGINAL track (never dubbed!)
+                if (totalAudioTracks >= 2 && bestGroup != null && bestIndex >= 0 && !bestGroup.isTrackSelected(bestIndex)) {
+                    exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                        .buildUpon()
+                        .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                        .addOverride(TrackSelectionOverride(bestGroup.mediaTrackGroup, bestIndex))
+                        .build()
+                }
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
@@ -317,7 +504,7 @@ fun ShortsScreen(
                 val step = if (fallbackStepForUrl?.first == url) fallbackStepForUrl!!.second else 0
 
                 if (detail != null) {
-                    val audio = detail.audioTracks.firstOrNull { it.isOriginal } ?: detail.audioTracks.firstOrNull()
+                    val audio = pickOriginalAudio(detail)
                     val preferred = ShortsMediaCache.pickPreferredStream(detail)
                     val hls = detail.hlsUrl
                     val muxed = detail.streamOptions.firstOrNull { it.isMuxed }
@@ -326,9 +513,11 @@ fun ShortsScreen(
                     }
 
                     // Step 0 -> If we started on HLS, try adaptive; otherwise try HLS first (zero 403/NAL/EOF!)
-                    if (step == 0 && !hls.isNullOrBlank()) {
+                    // Skip bouncing back to HLS if we intentionally left HLS to avoid a dubbed audio track.
+                    if (step == 0 && !hls.isNullOrBlank() && forcedOriginalAdaptiveForUrl != url) {
                         fallbackStepForUrl = url to 1
                         activeQualityLabel = "HD"
+                        applyOriginalAudioPreferences(detail)
                         val src = HlsMediaSource.Factory(uncachedDataSourceFactory)
                             .setLoadErrorHandlingPolicy(fastFailPolicy)
                             .createMediaSource(MediaItem.fromUri(hls))
@@ -342,6 +531,7 @@ fun ShortsScreen(
                     if (step <= 1 && muxed != null) {
                         fallbackStepForUrl = url to 2
                         activeQualityLabel = ShortsMediaCache.qualityBadge(muxed)
+                        applyOriginalAudioPreferences(detail)
                         val src = ProgressiveMediaSource.Factory(uncachedDataSourceFactory)
                             .setLoadErrorHandlingPolicy(fastFailPolicy)
                             .createMediaSource(MediaItem.fromUri(muxed.videoUrl))
@@ -351,14 +541,18 @@ fun ShortsScreen(
                         return
                     }
 
-                    // Step <= 2 -> Try alternate adaptive stream paired with NON-140 audio if available
+                    // Step <= 2 -> Try alternate adaptive stream paired with NON-140 ORIGINAL audio if available
                     if (step <= 2 && altAdaptive != null) {
                         fallbackStepForUrl = url to 3
-                        val altAudio = detail.audioTracks.firstOrNull { !it.url.contains("itag=140") }
-                            ?: audio
+                        val altAudio = detail.audioTracks.firstOrNull {
+                            it.isOriginal && !it.isDubbed && !it.url.contains("itag=140")
+                        } ?: detail.audioTracks.firstOrNull {
+                            !it.isDubbed && !it.url.contains("itag=140")
+                        } ?: audio
                         val aUrl = altAudio?.url ?: altAdaptive.audioUrl
                         if (!aUrl.isNullOrBlank()) {
                             activeQualityLabel = ShortsMediaCache.qualityBadge(altAdaptive)
+                            applyOriginalAudioPreferences(detail)
                             val vSrc = ProgressiveMediaSource.Factory(uncachedDataSourceFactory)
                                 .setLoadErrorHandlingPolicy(fastFailPolicy)
                                 .createMediaSource(MediaItem.fromUri(altAdaptive.videoUrl))
@@ -383,6 +577,8 @@ fun ShortsScreen(
                                 val hls = fresh.hlsUrl
                                 val muxed = fresh.streamOptions.firstOrNull { it.isMuxed }
                                 val pref = ShortsMediaCache.pickPreferredStream(fresh)
+                                val origAudio = pickOriginalAudio(fresh)
+                                applyOriginalAudioPreferences(fresh)
                                 val src = when {
                                     !hls.isNullOrBlank() -> {
                                         activeQualityLabel = "HD"
@@ -392,8 +588,8 @@ fun ShortsScreen(
                                         activeQualityLabel = ShortsMediaCache.qualityBadge(muxed)
                                         ProgressiveMediaSource.Factory(uncachedDataSourceFactory).createMediaSource(MediaItem.fromUri(muxed.videoUrl))
                                     }
-                                    pref != null && !pref.isMuxed && !(fresh.audioTracks.firstOrNull()?.url ?: pref.audioUrl).isNullOrBlank() -> {
-                                        val aUrl = (fresh.audioTracks.firstOrNull { it.isOriginal } ?: fresh.audioTracks.firstOrNull())?.url ?: pref.audioUrl!!
+                                    pref != null && !pref.isMuxed && !(origAudio?.url ?: pref.audioUrl).isNullOrBlank() -> {
+                                        val aUrl = origAudio?.url ?: pref.audioUrl!!
                                         activeQualityLabel = ShortsMediaCache.qualityBadge(pref)
                                         MergingMediaSource(
                                             false,
@@ -438,6 +634,10 @@ fun ShortsScreen(
         exoPlayer.volume = if (isMuted) 0f else 1f
     }
 
+    LaunchedEffect(isFastSpeedHold) {
+        exoPlayer.setPlaybackSpeed(if (isFastSpeedHold) 2.0f else 1.0f)
+    }
+
     LaunchedEffect(isCoveredByOverlay, isPausedByUser, isLifecyclePaused) {
         if (isCoveredByOverlay || isPausedByUser || isLifecyclePaused) {
             exoPlayer.pause()
@@ -457,12 +657,14 @@ fun ShortsScreen(
     }
 
     fun playDetail(detail: VideoDetail) {
+        forcedOriginalAdaptiveForUrl = null
         val preferred = ShortsMediaCache.pickPreferredStream(detail)
-        val audio = detail.audioTracks.firstOrNull { it.isOriginal }
-            ?: detail.audioTracks.firstOrNull()
+        val audio = pickOriginalAudio(detail)
         val effectiveAudioUrl = audio?.url ?: preferred?.audioUrl
+        applyOriginalAudioPreferences(detail)
 
         // Prefer YouTube HLS manifest first on Shorts (eliminates itag=140 HTTP 403, Invalid NAL, EOF & 416 loop bugs!)
+        // Combined with onTracksChanged() override + adaptive-original fallback so Shorts always keep ORIGINAL audio.
         val hlsUrl = detail.hlsUrl
         val hasHls = !hlsUrl.isNullOrBlank()
         activeQualityLabel = if (hasHls) "HD" else ShortsMediaCache.qualityBadge(preferred)
@@ -661,6 +863,17 @@ fun ShortsScreen(
                                         if (isCurrentPage) {
                                             toggleShortLike(item, forceLike = true)
                                         }
+                                    },
+                                    onLongPress = {
+                                        if (isCurrentPage && !isPausedByUser) {
+                                            isFastSpeedHold = true
+                                        }
+                                    },
+                                    onPress = {
+                                        tryAwaitRelease()
+                                        if (isFastSpeedHold) {
+                                            isFastSpeedHold = false
+                                        }
                                     }
                                 )
                             }
@@ -802,81 +1015,169 @@ fun ShortsScreen(
                             }
                         }
 
-                        // Metadata & interactive action column
+                        // Creator-focused metadata & modernized action column
+                        val views = detail?.viewCount?.takeIf { it > 0 } ?: item.viewCount
+                        val rawLikes = detail?.likeCount?.takeIf { it > 0 } ?: 0L
+                        val displayLikes = if (isLiked && rawLikes > 0) rawLikes + 1 else rawLikes
+                        val subsCount = detail?.subscriberCount?.takeIf { it > 0 } ?: 0L
+                        val uploaderUrl = detail?.uploaderUrl ?: item.uploaderUrl
+                        val subChannelId = uploaderUrl?.let {
+                            Regex("channel/(UC[a-zA-Z0-9_-]+)").find(it)?.groupValues?.getOrNull(1)
+                        }
+                        val isSubscribed = subChannelId != null && subscribedChannels[subChannelId] == true
+
                         Row(
                             verticalAlignment = Alignment.Bottom,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .align(Alignment.BottomCenter)
                                 .navigationBarsPadding()
-                                .padding(start = 16.dp, end = 10.dp, bottom = 18.dp)
+                                .padding(start = 14.dp, end = 10.dp, bottom = 16.dp)
                         ) {
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .padding(end = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    .padding(end = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                // Channel row + subscriber count + Subscribe pill
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.clickable(enabled = !detail?.uploaderUrl.isNullOrBlank()) {
-                                        detail?.uploaderUrl?.let(onOpenChannel)
-                                    }
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val avatarUrl = detail?.uploaderAvatarUrl ?: item.uploaderAvatarUrl
-                                    if (!avatarUrl.isNullOrBlank()) {
-                                        AsyncImage(
-                                            model = avatarUrl,
-                                            contentDescription = item.uploaderName,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0x44FFFFFF))
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .weight(1f, fill = false)
+                                            .clickable(enabled = !uploaderUrl.isNullOrBlank()) {
+                                                uploaderUrl?.let(onOpenChannel)
+                                            }
+                                    ) {
+                                        val avatarUrl = detail?.uploaderAvatarUrl ?: item.uploaderAvatarUrl
+                                        if (!avatarUrl.isNullOrBlank()) {
+                                            AsyncImage(
+                                                model = avatarUrl,
+                                                contentDescription = item.uploaderName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(34.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0x44FFFFFF))
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                        }
+                                        Column {
+                                            Text(
+                                                text = detail?.uploaderName ?: item.uploaderName,
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (subsCount > 0) {
+                                                Text(
+                                                    text = "${formatCount(subsCount)} subs",
+                                                    color = Color(0xCCFFFFFF),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                     }
-                                    Text(
-                                        text = detail?.uploaderName ?: item.uploaderName,
-                                        color = Color.White,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+
+                                    if (!uploaderUrl.isNullOrBlank()) {
+                                        Surface(
+                                            color = if (isSubscribed) Color(0x55FFFFFF) else Color.White,
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier.clickable { toggleShortSubscribe(uploaderUrl) }
+                                        ) {
+                                            Text(
+                                                text = if (isSubscribed) "Disubscribe" else "Subscribe",
+                                                color = if (isSubscribed) Color.White else Color.Black,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
                                 }
 
                                 Text(
                                     text = detail?.title ?: item.title,
                                     color = Color.White,
                                     style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
 
-                                val views = detail?.viewCount?.takeIf { it > 0 } ?: item.viewCount
+                                // Compact Creator Algo Metrics Pill Row (Views • Likes • Quality)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     if (views > 0) {
-                                        Text(
-                                            text = "${formatCount(views)} views",
-                                            color = Color(0xCCFFFFFF),
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
+                                        Surface(
+                                            color = Color(0x66000000),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.RemoveRedEye,
+                                                    contentDescription = null,
+                                                    tint = Color(0xEEFFFFFF),
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Text(
+                                                    text = formatCount(views),
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (displayLikes > 0) {
+                                        Surface(
+                                            color = Color(0x66000000),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.ThumbUp,
+                                                    contentDescription = null,
+                                                    tint = if (isLiked) Color(0xFFFF4D6D) else Color(0xEEFFFFFF),
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                                Text(
+                                                    text = formatCount(displayLikes),
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                        }
                                     }
                                     if (isCurrentPage && !activeQualityLabel.isNullOrBlank()) {
                                         Surface(
                                             color = Color(0x55FFFFFF),
-                                            shape = RoundedCornerShape(5.dp)
+                                            shape = RoundedCornerShape(6.dp)
                                         ) {
                                             Text(
                                                 text = activeQualityLabel.orEmpty(),
                                                 color = Color.White,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
                                     }
@@ -885,21 +1186,21 @@ fun ShortsScreen(
 
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalArrangement = Arrangement.spacedBy(9.dp)
                             ) {
                                 ShortsActionButton(
-                                    icon = if (isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                                    label = when (currentLang.code) {
+                                    icon = if (isLiked) Icons.Rounded.ThumbUp else Icons.Rounded.ThumbUpOffAlt,
+                                    label = if (displayLikes > 0) formatCount(displayLikes) else when (currentLang.code) {
                                         "en" -> "Like"
-                                        "ja" -> "高く評価"
+                                        "ja" -> "高評価"
                                         else -> "Suka"
                                     },
-                                    tint = if (isLiked) Color(0xFFFF3B5C) else Color.White,
+                                    tint = if (isLiked) Color(0xFFFF4D6D) else Color.White,
                                     trigger = isLiked,
                                     onClick = { toggleShortLike(item) }
                                 )
                                 ShortsActionButton(
-                                    icon = Icons.AutoMirrored.Rounded.Chat,
+                                    icon = Icons.Rounded.ChatBubbleOutline,
                                     label = s.comments,
                                     onClick = {
                                         commentsForItem = item
@@ -913,7 +1214,7 @@ fun ShortsScreen(
                                     }
                                 )
                                 ShortsActionButton(
-                                    icon = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                                    icon = Icons.Rounded.BookmarkBorder,
                                     label = s.saveAction,
                                     onClick = {
                                         if (!session.isLoggedIn) {
@@ -924,12 +1225,24 @@ fun ShortsScreen(
                                     }
                                 )
                                 ShortsActionButton(
+                                    icon = Icons.Rounded.ContentCut,
+                                    label = "Klip",
+                                    onClick = {
+                                        val d = detailCache[item.url]
+                                        if (d != null && d.streamOptions.isNotEmpty()) {
+                                            clipTargetPair = item to d
+                                        } else {
+                                            toastMsg = "Menunggu info video..."
+                                        }
+                                    }
+                                )
+                                ShortsActionButton(
                                     icon = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                                     label = if (isMuted) "Bisu" else "Suara",
                                     onClick = { isMuted = !isMuted }
                                 )
                                 ShortsActionButton(
-                                    icon = Icons.Rounded.OpenInFull,
+                                    icon = Icons.Rounded.Fullscreen,
                                     label = "Detail",
                                     onClick = { onOpenFullPlayer(item) }
                                 )
@@ -968,6 +1281,27 @@ fun ShortsScreen(
             }
         }
 
+        // Floating 2x speed pill when holding screen
+        AnimatedVisibility(
+            visible = isFastSpeedHold,
+            enter = fadeIn(tween(180, easing = KiloMotion.Enter)),
+            exit = fadeOut(tween(180, easing = KiloMotion.Exit)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 56.dp)
+        ) {
+            Surface(color = Color(0xCC000000), shape = RoundedCornerShape(50)) {
+                Text(
+                    text = "2.0x ▶▶",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+            }
+        }
+
         // Transient toast pill
         AnimatedVisibility(
             visible = toastMsg != null,
@@ -988,27 +1322,7 @@ fun ShortsScreen(
             }
         }
 
-        // Minimal clean top overlay: subtle topic pill left + crisp translucent icon pills right
-        if (!state.activeTopicLabel.isNullOrBlank()) {
-            Surface(
-                color = Color(0x66000000),
-                shape = RoundedCornerShape(50),
-                modifier = Modifier
-                    .statusBarsPadding()
-                    .padding(start = 14.dp, top = 14.dp)
-                    .align(Alignment.TopStart)
-                    .clickable { FeedStore.ensureShortsLoaded(forceRefresh = true) }
-            ) {
-                Text(
-                    text = state.activeTopicLabel.orEmpty(),
-                    color = Color(0xEEFFFFFF),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
-        }
-
+        // Clean top overlay: NO top-left title/topic pill! Only crisp Refresh & Search top-right
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1206,6 +1520,19 @@ fun ShortsScreen(
         }
     }
 
+    val targetClip = clipTargetPair
+    if (targetClip != null) {
+        CreatorClipSheet(
+            title = targetClip.first.title,
+            videoUrl = targetClip.first.url,
+            thumbnailUrl = targetClip.first.thumbnailUrl,
+            detail = targetClip.second,
+            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+            durationMs = exoPlayer.duration.coerceAtLeast(15_000L),
+            onDismiss = { clipTargetPair = null }
+        )
+    }
+
     // Save Short to Playlist Sheet
     val targetSave = saveTargetItem
     if (targetSave != null) {
@@ -1265,16 +1592,16 @@ private fun ShortsActionButton(
         modifier = Modifier.clickable(onClick = onClick)
     ) {
         Surface(
-            color = Color(0x78000000),
+            color = Color(0x70000000),
             shape = CircleShape,
-            modifier = Modifier.size(46.dp)
+            modifier = Modifier.size(42.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 AnimatedPopIcon(
                     imageVector = icon,
                     contentDescription = label,
                     tint = tint,
-                    size = 23.dp,
+                    size = 21.dp,
                     trigger = trigger
                 )
             }

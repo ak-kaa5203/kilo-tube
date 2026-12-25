@@ -71,7 +71,8 @@ object ShortsMediaCache {
         withContext(Dispatchers.IO) {
             val factory = createDataSourceFactory(context)
             val preferred = pickPreferredStream(detail) ?: return@withContext
-            val audio = detail.audioTracks.firstOrNull { it.isOriginal }
+            val audio = detail.audioTracks.firstOrNull { it.isOriginal && !it.isDubbed }
+                ?: detail.audioTracks.firstOrNull { !it.isDubbed }
                 ?: detail.audioTracks.firstOrNull()
             val audioUrl = audio?.url ?: preferred.audioUrl
 

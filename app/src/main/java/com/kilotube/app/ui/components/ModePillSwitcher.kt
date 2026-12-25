@@ -34,6 +34,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.compose.runtime.collectAsState
+import com.kilotube.app.data.AppSettingsManager
 import com.kilotube.app.data.LocalAppStrings
 import com.kilotube.app.ui.theme.KiloMotion
 import kotlin.math.PI
@@ -48,6 +50,7 @@ fun ModePillSwitcher(
     isDarkOverlay: Boolean = false
 ) {
     val s = LocalAppStrings.current
+    val appSettings by AppSettingsManager.settings.collectAsState()
     val transition = rememberInfiniteTransition(label = "pillBgPlay")
     val shimmer by transition.animateFloat(
         initialValue = 0f,
@@ -79,16 +82,18 @@ fun ModePillSwitcher(
     val catDetailColor = if (isDarkOverlay) Color(0xFF101010) else MaterialTheme.colorScheme.background
 
     Box(modifier = modifier) {
-        // Playful mini ChompCat peeking right behind the top rim of the switcher
-        ChompCatPeekMini(
-            size = 28.dp,
-            bodyColor = catBodyColor,
-            detailColor = catDetailColor,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .offset(x = peekX, y = (-18).dp)
-                .zIndex(0f)
-        )
+        // Playful mini ChompCat peeking right behind the top rim (toggleable in FekaStudio!)
+        if (appSettings.showPeekMascot) {
+            ChompCatPeekMini(
+                size = 28.dp,
+                bodyColor = catBodyColor,
+                detailColor = catDetailColor,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .offset(x = peekX, y = (-18).dp)
+                    .zIndex(0f)
+            )
+        }
 
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant,

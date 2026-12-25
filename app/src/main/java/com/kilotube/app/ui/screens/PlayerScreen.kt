@@ -176,6 +176,8 @@ import com.kilotube.app.data.EqPreset
 import com.kilotube.app.data.VideoChapter
 import androidx.compose.material.icons.rounded.Tune
 import com.kilotube.app.data.AppSettingsManager
+import androidx.compose.material.icons.rounded.ContentCut
+import com.kilotube.app.ui.components.CreatorClipSheet
 import com.kilotube.app.ui.components.AppSettingsSheet
 import com.kilotube.app.ui.components.LanguagePickerSheet
 import com.kilotube.app.ui.components.SaveToPlaylistSheet
@@ -218,6 +220,7 @@ fun PlayerScreen(
     var showCommentsSheet by remember { mutableStateOf(false) }
     var showLiveChat by remember { mutableStateOf(false) }
     var showSaveSheet by remember { mutableStateOf(false) }
+    var showCreatorClipSheet by remember { mutableStateOf(false) }
     var showLanguageSheet by remember { mutableStateOf(false) }
     var showAppSettingsSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
@@ -1864,6 +1867,16 @@ fun PlayerScreen(
                                         if (!info.isLive && info.streamOptions.isNotEmpty()) {
                                             item {
                                                 ActionPill(
+                                                    icon = Icons.Rounded.ContentCut,
+                                                    label = "Klip / Unduh",
+                                                    selected = false,
+                                                    onClick = { showCreatorClipSheet = true }
+                                                )
+                                            }
+                                        }
+                                        if (!info.isLive && info.streamOptions.isNotEmpty()) {
+                                            item {
+                                                ActionPill(
                                                     icon = Icons.Rounded.HighQuality,
                                                     label = state.selectedStream?.label?.substringBefore(" ") ?: "Kualitas",
                                                     selected = false,
@@ -2021,6 +2034,19 @@ fun PlayerScreen(
     } // end root Box
 
     // Quality Sheet
+    if (showCreatorClipSheet && state.detail != null) {
+        val d = state.detail!!
+        CreatorClipSheet(
+            title = d.title,
+            videoUrl = state.activeUrl ?: "",
+            thumbnailUrl = state.previewCard?.thumbnailUrl,
+            detail = d,
+            currentPositionMs = state.positionMs,
+            durationMs = state.durationMs,
+            onDismiss = { showCreatorClipSheet = false }
+        )
+    }
+
     if (showSaveSheet && !activeVideoId.isNullOrBlank()) {
         SaveToPlaylistSheet(
             videoId = activeVideoId,

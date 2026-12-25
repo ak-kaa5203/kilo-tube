@@ -132,9 +132,14 @@ object YouTubeRepository {
 
             // Always pick ORIGINAL (base video) audio track first, never auto-dubbed!
             val bestAudio = validAudio.firstOrNull()
+            val hasExplicitOriginal = validAudio.any { isExplicitOriginalAudio(it) }
 
             val audioTracks = validAudio
-                .groupBy { it.audioTrackId ?: it.audioLocale?.toLanguageTag() ?: "default" }
+                .groupBy {
+                    val baseId = it.audioTrackId ?: it.audioLocale?.toLanguageTag() ?: "default"
+                    val roleKey = if (isDubbedAudio(it)) "dub" else if (isExplicitOriginalAudio(it)) "orig" else "std"
+                    "$baseId|$roleKey"
+                }
                 .values
                 .mapNotNull { group ->
                     val pick = group.firstOrNull() ?: return@mapNotNull null
@@ -142,22 +147,30 @@ object YouTubeRepository {
                         ?: pick.audioLocale?.getDisplayLanguage(Locale.forLanguageTag("id"))
                             ?.takeIf { it.isNotBlank() }
                         ?: "Audio Asli"
-                    val isOrig = pick.audioTrackType == AudioTrackType.ORIGINAL ||
-                        (pick.audioTrackType == null && validAudio.none { it.audioTrackType == AudioTrackType.ORIGINAL })
+                    val isDub = isDubbedAudio(pick)
+                    val isOrig = !isDub && (
+                        isExplicitOriginalAudio(pick) ||
+                            (pick.audioTrackType == null && !hasExplicitOriginal && !isDescriptiveAudio(pick))
+                        )
                     val finalLabel = when {
-                        pick.audioTrackType == AudioTrackType.ORIGINAL && !rawLabel.contains("asli", ignoreCase = true) && !rawLabel.contains("original", ignoreCase = true) ->
+                        isOrig && !rawLabel.contains("asli", ignoreCase = true) && !rawLabel.contains("original", ignoreCase = true) ->
                             "$rawLabel (Asli)"
-                        pick.audioTrackType == AudioTrackType.DUBBED -> "$rawLabel (Dubbing)"
+                        isDub && !rawLabel.contains("dub", ignoreCase = true) -> "$rawLabel (Dubbing)"
                         else -> rawLabel
                     }
                     AudioTrackOption(
                         id = pick.audioTrackId ?: rawLabel,
                         label = finalLabel,
                         url = pick.content,
-                        isOriginal = isOrig
+                        isOriginal = isOrig,
+                        languageTag = pick.audioLocale?.toLanguageTag()?.takeIf { it.isNotBlank() },
+                        isDubbed = isDub
                     )
                 }
-                .sortedByDescending { it.isOriginal }
+                .sortedWith(
+                    compareByDescending<AudioTrackOption> { it.isOriginal }
+                        .thenBy { it.isDubbed }
+                )
 
             val options = mutableListOf<VideoStreamOption>()
 
@@ -372,11 +385,46 @@ object YouTubeRepository {
         return images.maxByOrNull { it.width }?.url ?: images.firstOrNull()?.url
     }
 
-    private fun audioTrackPriority(stream: AudioStream): Int = when (stream.audioTrackType) {
-        AudioTrackType.ORIGINAL -> 3
-        null -> 2
-        AudioTrackType.DUBBED -> 1
-        else -> 0
+    private fun isDubbedAudio(stream: AudioStream): Boolean {
+        if (stream.audioTrackType == AudioTrackType.DUBBED) return true
+        val name = stream.audioTrackName.orEmpty().lowercase()
+        val id = stream.audioTrackId.orEmpty().lowercase()
+        val url = stream.content.orEmpty().lowercase()
+        return name.contains("dubbed") ||
+            name.contains("auto-dub") ||
+            name.contains("dubbing") ||
+            id.contains("dub") ||
+            url.contains("acont=dubbed")
+    }
+
+    private fun isDescriptiveAudio(stream: AudioStream): Boolean {
+        if (stream.audioTrackType == AudioTrackType.DESCRIPTIVE) return true
+        val name = stream.audioTrackName.orEmpty().lowercase()
+        val url = stream.content.orEmpty().lowercase()
+        return name.contains("descriptive") ||
+            name.contains("audio description") ||
+            url.contains("acont=descriptive")
+    }
+
+    private fun isExplicitOriginalAudio(stream: AudioStream): Boolean {
+        if (isDubbedAudio(stream) || isDescriptiveAudio(stream)) return false
+        if (stream.audioTrackType == AudioTrackType.ORIGINAL) return true
+        val name = stream.audioTrackName.orEmpty().lowercase()
+        val id = stream.audioTrackId.orEmpty().lowercase()
+        val url = stream.content.orEmpty().lowercase()
+        return name.contains("original") ||
+            name.contains("asli") ||
+            id.contains("original") ||
+            url.contains("acont=original")
+    }
+
+    private fun audioTrackPriority(stream: AudioStream): Int = when {
+        isExplicitOriginalAudio(stream) -> 100
+        isDubbedAudio(stream) -> 10
+        isDescriptiveAudio(stream) -> 5
+        stream.audioTrackType == AudioTrackType.SECONDARY -> 30
+        stream.audioTrackType == null -> 60
+        else -> 20
     }
 
     private fun formatDescriptionText(description: Description?): String {

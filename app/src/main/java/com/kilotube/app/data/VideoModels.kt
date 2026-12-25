@@ -19,7 +19,9 @@ data class AudioTrackOption(
     val id: String,
     val label: String,
     val url: String,
-    val isOriginal: Boolean
+    val isOriginal: Boolean,
+    val languageTag: String? = null,
+    val isDubbed: Boolean = false
 )
 
 data class VideoStreamOption(

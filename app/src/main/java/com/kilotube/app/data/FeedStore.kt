@@ -126,6 +126,29 @@ object FeedStore {
     )
     private var lastTopicIndex = -1
     private val seenShortsUrls = LinkedHashSet<String>()
+    private val seenHomeUrlsByCategory = mutableMapOf<String, LinkedHashSet<String>>()
+
+    private fun recordSeenHome(cacheKey: String, items: List<VideoCardItem>) {
+        val set = seenHomeUrlsByCategory.getOrPut(cacheKey) { LinkedHashSet() }
+        if (set.size > 240) {
+            val iter = set.iterator()
+            var removed = 0
+            while (iter.hasNext() && removed < 80) {
+                iter.next()
+                iter.remove()
+                removed++
+            }
+        }
+        items.forEach { set.add(it.url) }
+    }
+
+    private fun freshAndShuffled(cacheKey: String, items: List<VideoCardItem>): List<VideoCardItem> {
+        val seen = seenHomeUrlsByCategory[cacheKey].orEmpty()
+        val distinct = items.distinctBy { it.url }
+        val fresh = distinct.filterNot { it.url in seen }.shuffled()
+        val old = distinct.filter { it.url in seen }.shuffled()
+        return (fresh + old).also { recordSeenHome(cacheKey, fresh.ifEmpty { distinct }) }
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -228,13 +251,57 @@ object FeedStore {
             }
 
             // 1. Authenticated "Untuk Kamu" algorithm feed
+            // On Refresh: advance YouTube's continuation token to get genuinely NEW algorithmic picks!
             if (category == CATEGORY_PERSONAL && session.isLoggedIn) {
-                val res = InnerTubeClient.fetchHomeFeed(session, continuationToken = null)
-                if (res.isSuccess) {
-                    applyHubSuccess(cacheKey, res.getOrThrow())
-                } else {
-                    applyHomeError(res.exceptionOrNull()?.localizedMessage ?: "Gagal memuat feed")
+                val existingToken = if (forceRefresh) stateSnap.nextTokenByCategory[cacheKey] else null
+                var nextFeed: PagedHomeFeed? = null
+
+                if (!existingToken.isNullOrBlank()) {
+                    val contRes = InnerTubeClient.fetchHomeFeed(session, continuationToken = existingToken)
+                    if (contRes.isSuccess) {
+                        val page = contRes.getOrThrow()
+                        val unseen = page.items.filterNot { it.url in seenHomeUrlsByCategory[cacheKey].orEmpty() }
+                        if (unseen.size >= 4) {
+                            nextFeed = page.copy(items = freshAndShuffled(cacheKey, page.items))
+                        }
+                    }
                 }
+
+                if (nextFeed == null) {
+                    val res = InnerTubeClient.fetchHomeFeed(session, continuationToken = null)
+                    if (res.isSuccess) {
+                        val page = res.getOrThrow()
+                        val arranged = if (forceRefresh) {
+                            freshAndShuffled(cacheKey, page.items)
+                        } else {
+                            page.items.also { recordSeenHome(cacheKey, it) }
+                        }
+                        // If top batch was mostly repeats after refresh, fetch one continuation page too!
+                        var combined = arranged
+                        var finalToken = page.continuationToken
+                        if (forceRefresh && !finalToken.isNullOrBlank()) {
+                            val seenNow = seenHomeUrlsByCategory[cacheKey].orEmpty()
+                            val freshCount = page.items.count { it.url !in seenNow }
+                            if (freshCount < 4) {
+                                InnerTubeClient.fetchHomeFeed(session, continuationToken = finalToken)
+                                    .onSuccess { p2 ->
+                                        val extra = p2.items.filterNot { it.url in seenNow }.shuffled()
+                                        if (extra.isNotEmpty()) {
+                                            combined = (extra + arranged).distinctBy { it.url }
+                                            finalToken = p2.continuationToken
+                                            recordSeenHome(cacheKey, extra)
+                                        }
+                                    }
+                            }
+                        }
+                        nextFeed = page.copy(items = combined, continuationToken = finalToken)
+                    } else {
+                        applyHomeError(res.exceptionOrNull()?.localizedMessage ?: "Gagal memuat feed")
+                        return@launch
+                    }
+                }
+
+                applyHubSuccess(cacheKey, nextFeed)
                 return@launch
             }
 
@@ -262,10 +329,12 @@ object FeedStore {
                     return@launch
                 } else {
                     if (session.isLoggedIn) {
-                        val res = InnerTubeClient.fetchLiveFeed(session, continuationToken = null)
+                        val existingToken = if (forceRefresh) stateSnap.nextTokenByCategory[cacheKey] else null
+                        val res = InnerTubeClient.fetchLiveFeed(session, continuationToken = existingToken)
+                            .let { r -> if (r.isSuccess && r.getOrThrow().items.isNotEmpty()) r else InnerTubeClient.fetchLiveFeed(session, null) }
                         if (res.isSuccess && res.getOrThrow().items.isNotEmpty()) {
                             val page = res.getOrThrow()
-                            applyHubSuccess(cacheKey, page.copy(items = page.items.shuffled()))
+                            applyHubSuccess(cacheKey, page.copy(items = freshAndShuffled(cacheKey, page.items)))
                             return@launch
                         }
                     }
@@ -488,10 +557,10 @@ object FeedStore {
     private fun nextShortsQuery(): String = nextShortsTopic().second
 
     private fun recordSeenShorts(list: List<VideoCardItem>) {
-        if (seenShortsUrls.size > 300) {
+        if (seenShortsUrls.size > 400) {
             val iter = seenShortsUrls.iterator()
             var removed = 0
-            while (iter.hasNext() && removed < 100) {
+            while (iter.hasNext() && removed < 120) {
                 iter.next()
                 iter.remove()
                 removed++
@@ -506,9 +575,10 @@ object FeedStore {
         if (state.isLoading) return
 
         val session = SessionManager.session.value
+        val previousUrls = state.items.map { it.url }.toSet()
+        val previousToken = state.nextToken
+
         scope.launch {
-            val topicPair = nextShortsTopic()
-            val secondTopicPair = nextShortsTopic()
             _shorts.update {
                 it.copy(
                     isLoading = true,
@@ -519,66 +589,55 @@ object FeedStore {
             }
 
             val collected = mutableListOf<VideoCardItem>()
-            var token: String? = null
+            // Preserve previous continuation token so repeated refreshes keep advancing YouTube's algorithm!
+            var token: String? = previousToken
             var fallbackPage: Page? = null
-            var topicLabel = topicPair.first
+            val usedLabels = mutableListOf<String>()
 
-            if (session.isLoggedIn && !forceRefresh) {
-                // Initial load uses personalized YouTube Shorts algorithm
-                InnerTubeClient.fetchPersonalizedShorts(session, continuationToken = null)
+            if (session.isLoggedIn) {
+                // First pull fresh personalized Shorts using the advancing continuation token!
+                val startToken = if (forceRefresh) previousToken else null
+                InnerTubeClient.fetchPersonalizedShorts(session, continuationToken = startToken)
                     .onSuccess { page ->
-                        val fresh = page.items.filterNot { it.url in seenShortsUrls }
-                        collected.addAll(fresh.ifEmpty { page.items })
-                        token = page.continuationToken
-                        topicLabel = "Untuk Kamu"
+                        val realShorts = filterShorts(page.items)
+                        val unseen = realShorts.filterNot { it.url in seenShortsUrls || it.url in previousUrls }
+                        if (unseen.isNotEmpty()) {
+                            collected.addAll(unseen.shuffled())
+                            usedLabels.add("Untuk Kamu")
+                        }
+                        if (!page.continuationToken.isNullOrBlank()) {
+                            token = page.continuationToken
+                        }
                     }
             }
 
-            // On every Refresh (or if personalized returned too few), mix 2 distinct random topics!
-            if (forceRefresh || collected.size < 8) {
-                val primaryQ = topicPair.second
-                val secondaryQ = secondTopicPair.second
-                topicLabel = "${topicPair.first} • ${secondTopicPair.first}"
-
-                YouTubeRepository.searchVideosPaged(primaryQ, nextPage = null)
+            // Always mix in fresh random topics on Refresh (and retry up to 3 topics until >= 10 unseen Shorts!)
+            var attempts = 0
+            val targetCount = if (forceRefresh) 12 else 10
+            while ((forceRefresh && attempts < 2) || (collected.size < targetCount && attempts < 3)) {
+                attempts++
+                val (label, query) = nextShortsTopic()
+                YouTubeRepository.searchVideosPaged(query, nextPage = null)
                     .onSuccess { page ->
-                        val filtered = filterShorts(page.items)
-                        val fresh = filtered.filterNot { it.url in seenShortsUrls }
-                        collected.addAll((fresh.ifEmpty { filtered }).shuffled().take(12))
-                        fallbackPage = page.nextPage
-                    }
-                    .onFailure { err ->
-                        if (collected.isEmpty() && !session.isLoggedIn) {
-                            _shorts.update {
-                                it.copy(
-                                    isLoading = false,
-                                    errorMessage = err.localizedMessage ?: "Gagal memuat Shorts"
-                                )
-                            }
-                            return@launch
+                        val realShorts = filterShorts(page.items)
+                        val unseen = realShorts.filterNot { it.url in seenShortsUrls || it.url in previousUrls }
+                        if (unseen.isNotEmpty()) {
+                            collected.addAll(unseen.shuffled().take(10))
+                            if (label !in usedLabels) usedLabels.add(label)
+                            fallbackPage = page.nextPage
                         }
                     }
+            }
 
-                YouTubeRepository.searchVideosPaged(secondaryQ, nextPage = null)
+            // Last-resort fallback only if every single topic & personalized page was exhausted
+            if (collected.isEmpty() && session.isLoggedIn) {
+                InnerTubeClient.fetchPersonalizedShorts(session, continuationToken = null)
                     .onSuccess { page ->
-                        val filtered = filterShorts(page.items)
-                        val fresh = filtered.filterNot { it.url in seenShortsUrls }
-                        collected.addAll((fresh.ifEmpty { filtered }).shuffled().take(10))
-                    }
-
-                // If topic searches didn't yield enough genuine vertical Shorts, top up with real personalized Shorts
-                if (collected.size < 6 && session.isLoggedIn) {
-                    InnerTubeClient.fetchPersonalizedShorts(
-                        session,
-                        continuationToken = if (forceRefresh) state.nextToken else null
-                    ).onSuccess { page ->
-                        val realShorts = filterShorts(page.items)
-                        val fresh = realShorts.filterNot { it.url in seenShortsUrls }
-                        collected.addAll((fresh.ifEmpty { realShorts }).shuffled())
+                        val fresh = filterShorts(page.items).filterNot { it.url in previousUrls }.shuffled()
+                        collected.addAll(fresh.ifEmpty { filterShorts(page.items).shuffled() })
                         token = page.continuationToken
-                        if (collected.size == fresh.size) topicLabel = "Untuk Kamu"
+                        if (usedLabels.isEmpty()) usedLabels.add("Untuk Kamu")
                     }
-                }
             }
 
             val finalItems = collected.distinctBy { it.url }.shuffled()
@@ -592,6 +651,7 @@ object FeedStore {
                 return@launch
             }
             recordSeenShorts(finalItems)
+            val topicLabel = usedLabels.take(2).joinToString(" • ").ifBlank { "Untuk Kamu" }
             _shorts.update {
                 it.copy(
                     items = finalItems,

@@ -51,6 +51,9 @@ import androidx.compose.foundation.layout.Box
 import com.kilotube.app.data.ALL_SPONSOR_CATEGORIES
 import com.kilotube.app.data.AppColorPalette
 import com.kilotube.app.data.AvatarEffect
+import com.kilotube.app.data.MascotAnimPref
+import com.kilotube.app.data.ProfileBannerStyle
+import com.kilotube.app.data.SwipeTransitionStyle
 import com.kilotube.app.data.AppLanguageManager
 import com.kilotube.app.data.AppSettingsManager
 import com.kilotube.app.data.AppThemeMode
@@ -226,6 +229,80 @@ fun AppSettingsSheet(
                     }
                 }
             }
+
+            // FekaStudio: Banner Profil, Transisi Swipe & Animasi Maskot
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "FekaStudio • Banner Profil",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FekaProfileBanner(
+                    style = settings.profileBannerStyle,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ProfileBannerStyle.entries.forEach { b ->
+                        FilterChip(
+                            selected = settings.profileBannerStyle == b,
+                            onClick = { AppSettingsManager.setProfileBannerStyle(b) },
+                            label = { Text(b.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Transisi Swipe (Video ↔ Shorts)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SwipeTransitionStyle.entries.forEach { st ->
+                        FilterChip(
+                            selected = settings.swipeTransitionStyle == st,
+                            onClick = { AppSettingsManager.setSwipeTransitionStyle(st) },
+                            label = { Text(st.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Animasi ChompCat Default",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MascotAnimPref.entries.forEach { anim ->
+                        FilterChip(
+                            selected = settings.mascotAnimPref == anim,
+                            onClick = { AppSettingsManager.setMascotAnimPref(anim) },
+                            label = { Text(anim.label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            SettingsSwitchRow(
+                icon = Icons.Rounded.AutoAwesome,
+                title = "Mini ChompCat di Bar Atas",
+                subtitle = "Kucing pengintip di atas tombol Video | Shorts",
+                checked = settings.showPeekMascot,
+                onCheckedChange = { AppSettingsManager.setShowPeekMascot(it) }
+            )
+
+            SettingsSwitchRow(
+                icon = Icons.Rounded.HighQuality,
+                title = "Return YouTube Dislike",
+                subtitle = "Tampilkan estimasi jumlah dislike di player",
+                checked = settings.rydEnabled,
+                onCheckedChange = { AppSettingsManager.setRydEnabled(it) }
+            )
 
             // Default Resolution
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

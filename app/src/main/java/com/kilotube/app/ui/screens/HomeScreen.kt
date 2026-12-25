@@ -33,6 +33,7 @@ import com.kilotube.app.data.AvatarEffect
 import com.kilotube.app.ui.components.AvatarWithEffect
 import com.kilotube.app.ui.components.ChompCatMood
 import com.kilotube.app.ui.components.FekaMascot
+import com.kilotube.app.ui.components.FekaProfileBanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -384,7 +385,7 @@ fun HomeScreen(
 
             PullToRefreshBox(
                 isRefreshing = feedState.isRefreshing,
-                onRefresh = { FeedStore.ensureHomeLoaded(session, forceRefresh = true) },
+                onRefresh = { triggerManualRefresh() },
                 modifier = Modifier.fillMaxSize()
             ) {
                 when {
@@ -527,74 +528,91 @@ fun HomeScreen(
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AvatarWithEffect(
-                        avatarSize = 52.dp,
-                        effect = appSettings.avatarEffect,
-                        modifier = Modifier.clickable {
-                            // Quick tap to cycle Discord-style avatar effect live!
-                            val entries = AvatarEffect.entries
-                            val next = entries[(entries.indexOf(appSettings.avatarEffect) + 1) % entries.size]
-                            AppSettingsManager.setAvatarEffect(next)
-                        }
+                // Discord-style customizable animated Profile Card Banner
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                ) {
+                    FekaProfileBanner(
+                        style = appSettings.profileBannerStyle,
+                        modifier = Modifier.matchParentSize()
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 14.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.primaryContainer),
-                            contentAlignment = Alignment.Center
+                        AvatarWithEffect(
+                            avatarSize = 52.dp,
+                            effect = appSettings.avatarEffect,
+                            modifier = Modifier.clickable {
+                                // Quick tap to cycle Discord-style avatar effect live!
+                                val entries = AvatarEffect.entries
+                                val next = entries[(entries.indexOf(appSettings.avatarEffect) + 1) % entries.size]
+                                AppSettingsManager.setAvatarEffect(next)
+                            }
                         ) {
-                            if (!session.avatarUrl.isNullOrBlank()) {
-                                AsyncImage(
-                                    model = session.avatarUrl,
-                                    contentDescription = session.accountName,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Text(
-                                    text = session.accountName.ifBlank { "Y" }.take(1).uppercase(),
-                                    style = MaterialTheme.typography.titleLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (!session.avatarUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = session.avatarUrl,
+                                        contentDescription = session.accountName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Text(
+                                        text = session.accountName.ifBlank { "Y" }.take(1).uppercase(),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
                             }
                         }
-                    }
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = session.accountName.ifBlank { "Akun YouTube" },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val accountSub = listOf(session.accountEmail, session.accountHandle)
-                            .filter { it.isNotBlank() }
-                            .distinct()
-                            .joinToString(" • ")
-                        if (accountSub.isNotBlank()) {
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = accountSub,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
+                                text = session.accountName.ifBlank { "Akun YouTube" },
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = androidx.compose.ui.graphics.Color.White,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            AnimatedLockIcon(
-                                size = 13.dp,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = s.connectedEncrypted,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            val accountSub = listOf(session.accountEmail, session.accountHandle)
+                                .filter { it.isNotBlank() }
+                                .distinct()
+                                .joinToString(" • ")
+                            if (accountSub.isNotBlank()) {
+                                Text(
+                                    text = accountSub,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = androidx.compose.ui.graphics.Color(0xDDFFFFFF),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                AnimatedLockIcon(
+                                    size = 13.dp,
+                                    tint = androidx.compose.ui.graphics.Color(0xFFE5E5E5)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = s.connectedEncrypted,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = androidx.compose.ui.graphics.Color(0xFFE5E5E5)
+                                )
+                            }
                         }
                     }
                 }

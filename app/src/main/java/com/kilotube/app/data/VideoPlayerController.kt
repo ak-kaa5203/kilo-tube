@@ -300,7 +300,8 @@ object VideoPlayerController {
                 .onSuccess { fetched ->
                     if (_state.value.activeUrl != url) return@onSuccess
                     val preferred = pickDefaultStream(fetched)
-                    val defaultAudio = fetched.audioTracks.firstOrNull { it.isOriginal }
+                    val defaultAudio = fetched.audioTracks.firstOrNull { it.isOriginal && !it.isDubbed }
+                        ?: fetched.audioTracks.firstOrNull { !it.isDubbed }
                         ?: fetched.audioTracks.firstOrNull()
                     _state.update {
                         it.copy(
@@ -392,7 +393,8 @@ object VideoPlayerController {
             YouTubeRepository.getVideoDetail(url)
                 .onSuccess { fetched ->
                     val preferred = pickDefaultStream(fetched)
-                    val defaultAudio = fetched.audioTracks.firstOrNull { it.isOriginal }
+                    val defaultAudio = fetched.audioTracks.firstOrNull { it.isOriginal && !it.isDubbed }
+                        ?: fetched.audioTracks.firstOrNull { !it.isDubbed }
                         ?: fetched.audioTracks.firstOrNull()
 
                     _state.update {
@@ -421,10 +423,12 @@ object VideoPlayerController {
                                 _state.update { it.copy(sponsorSegments = segs) }
                             }
                         }
-                        launch {
-                            val dislikes = YouTubeExtrasApi.fetchDislikeCount(vid)
-                            if (_state.value.activeUrl == url) {
-                                _state.update { it.copy(dislikeCount = dislikes) }
+                        if (AppSettingsManager.settings.value.rydEnabled) {
+                            launch {
+                                val dislikes = YouTubeExtrasApi.fetchDislikeCount(vid)
+                                if (_state.value.activeUrl == url) {
+                                    _state.update { it.copy(dislikeCount = dislikes) }
+                                }
                             }
                         }
                     }
