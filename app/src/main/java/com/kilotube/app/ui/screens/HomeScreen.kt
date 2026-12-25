@@ -27,6 +27,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,16 +66,26 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.kilotube.app.data.AppLanguageManager
 import com.kilotube.app.data.FeedStore
 import com.kilotube.app.data.InnerTubeClient
+import com.kilotube.app.data.LibraryStore
+import com.kilotube.app.data.LocalAppStrings
 import com.kilotube.app.data.SessionManager
 import com.kilotube.app.data.VideoCardItem
+import com.kilotube.app.data.homeCategoryLabel
+import com.kilotube.app.ui.components.AnimatedLanguageIcon
+import com.kilotube.app.ui.components.AnimatedLiveDot
+import com.kilotube.app.ui.components.AnimatedLockIcon
+import com.kilotube.app.ui.components.AnimatedPopIcon
+import com.kilotube.app.ui.components.LanguagePickerSheet
 import com.kilotube.app.ui.components.ModePillSwitcher
 import com.kilotube.app.ui.components.VideoCard
 import kotlinx.coroutines.launch
 
 private val GUEST_CATEGORIES = listOf(
     FeedStore.CATEGORY_TRENDING,
+    FeedStore.CATEGORY_LIVE,
     "Musik",
     "Gaming",
     "Tech",
@@ -87,16 +98,20 @@ private val LOGGED_IN_CATEGORIES = listOf(FeedStore.CATEGORY_PERSONAL) + GUEST_C
 @Composable
 fun HomeScreen(
     onSwitchToShorts: () -> Unit,
+    onOpenLibrary: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenLogin: () -> Unit,
     onOpenChannel: (String) -> Unit,
     onVideoClick: (VideoCardItem) -> Unit
 ) {
+    val s = LocalAppStrings.current
     val scope = rememberCoroutineScope()
     val session by SessionManager.session.collectAsState()
+    val currentLang by AppLanguageManager.language.collectAsState()
     val feedState by FeedStore.home.collectAsState()
     val categories = if (session.isLoggedIn) LOGGED_IN_CATEGORIES else GUEST_CATEGORIES
     var showAccountSheet by remember { mutableStateOf(false) }
+    var showLanguageSheet by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = feedState.scrollIndex,
@@ -106,13 +121,15 @@ fun HomeScreen(
     // Sync login/logout transitions and only fetch if this category is not cached yet
     LaunchedEffect(session.isLoggedIn, session.cookies) {
         FeedStore.syncAuthState(session)
+        LibraryStore.syncAuthState(session)
         FeedStore.ensureHomeLoaded(session, forceRefresh = false)
-        if (session.isLoggedIn && session.accountName.isBlank()) {
+        if (session.isLoggedIn && (session.accountName.isBlank() || session.accountEmail.isBlank())) {
             InnerTubeClient.fetchAccountProfile(session)
                 .onSuccess { profile ->
                     SessionManager.updateProfile(
                         name = profile.name,
                         handle = profile.handle,
+                        email = profile.email,
                         avatarUrl = profile.avatarUrl
                     )
                 }
@@ -187,10 +204,18 @@ fun HomeScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onOpenLibrary) {
+                        AnimatedPopIcon(
+                            imageVector = Icons.Rounded.VideoLibrary,
+                            contentDescription = s.library,
+                            size = 22.dp
+                        )
+                    }
                     IconButton(onClick = onOpenSearch) {
-                        Icon(
+                        AnimatedPopIcon(
                             imageVector = Icons.Rounded.Search,
-                            contentDescription = "Cari video"
+                            contentDescription = s.searchVideos,
+                            size = 22.dp
                         )
                     }
                     if (session.isLoggedIn) {
@@ -240,14 +265,29 @@ fun HomeScreen(
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(categories) { label ->
+                items(categories) { categoryKey ->
+                    val isLiveChip = categoryKey == FeedStore.CATEGORY_LIVE
+                    val selected = feedState.selectedCategory == categoryKey
                     FilterChip(
-                        selected = feedState.selectedCategory == label,
+                        selected = selected,
                         onClick = {
-                            FeedStore.selectHomeCategory(label, session)
+                            FeedStore.selectHomeCategory(categoryKey, session)
                             scope.launch { listState.scrollToItem(0) }
                         },
-                        label = { Text(label) }
+                        leadingIcon = if (isLiveChip) {
+                            {
+                                AnimatedLiveDot(
+                                    dotSize = 6.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else androidx.compose.ui.graphics.Color(0xFFFF3B30)
+                                )
+                            }
+                        } else null,
+                        label = {
+                            Text(
+                                text = homeCategoryLabel(categoryKey, s),
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
                     )
                 }
             }
@@ -267,7 +307,7 @@ fun HomeScreen(
                                 CircularProgressIndicator()
                                 Spacer(modifier = Modifier.height(12.dp))
                                 Text(
-                                    text = "Memuat ${feedState.selectedCategory}...",
+                                    text = "${s.loadingCategory} ${homeCategoryLabel(feedState.selectedCategory, s)}...",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -284,7 +324,7 @@ fun HomeScreen(
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
-                                    text = "Waduh, gagal memuat video",
+                                    text = s.loadFailedTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -298,11 +338,11 @@ fun HomeScreen(
                                 Spacer(modifier = Modifier.height(16.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Button(onClick = { FeedStore.ensureHomeLoaded(session, forceRefresh = true) }) {
-                                        Text("Coba lagi")
+                                        Text(s.retry)
                                     }
                                     if (feedState.selectedCategory == FeedStore.CATEGORY_PERSONAL) {
                                         OutlinedButton(onClick = onOpenLogin) {
-                                            Text("Login ulang")
+                                            Text(s.relogin)
                                         }
                                     }
                                 }
@@ -383,26 +423,28 @@ fun HomeScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (session.accountHandle.isNotBlank()) {
+                        val accountSub = listOf(session.accountEmail, session.accountHandle)
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                            .joinToString(" • ")
+                        if (accountSub.isNotBlank()) {
                             Text(
-                                text = session.accountHandle,
+                                text = accountSub,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.Lock,
-                                contentDescription = null,
-                                modifier = Modifier.size(13.dp),
+                            AnimatedLockIcon(
+                                size = 13.dp,
                                 tint = MaterialTheme.colorScheme.primary
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Tersambung • Sesi terenkripsi lokal",
+                                text = s.connectedEncrypted,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -417,17 +459,49 @@ fun HomeScreen(
                 OutlinedButton(
                     onClick = {
                         showAccountSheet = false
+                        showLanguageSheet = true
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AnimatedLanguageIcon(trigger = currentLang, size = 18.dp)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("${s.language}: ${currentLang.nativeName}")
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Button(
+                    onClick = {
+                        showAccountSheet = false
+                        onOpenLibrary()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AnimatedPopIcon(
+                        imageVector = Icons.Rounded.VideoLibrary,
+                        contentDescription = null,
+                        size = 18.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(s.openAccountLibrary)
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        showAccountSheet = false
                         onOpenLogin()
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(
+                    AnimatedPopIcon(
                         imageVector = Icons.Rounded.SwapHoriz,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                        size = 18.dp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Login ulang / Ganti akun")
+                    Text(s.switchAccount)
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -449,9 +523,13 @@ fun HomeScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Logout")
+                    Text(s.logout)
                 }
             }
         }
+    }
+
+    if (showLanguageSheet) {
+        LanguagePickerSheet(onDismiss = { showLanguageSheet = false })
     }
 }

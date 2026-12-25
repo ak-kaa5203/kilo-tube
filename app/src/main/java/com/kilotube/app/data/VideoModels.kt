@@ -10,7 +10,9 @@ data class VideoCardItem(
     val durationSeconds: Long,
     val viewCount: Long,
     val uploadDate: String?,
-    val isLive: Boolean = false
+    val isLive: Boolean = false,
+    val setVideoId: String? = null,
+    val isMembersOnly: Boolean = false
 )
 
 data class AudioTrackOption(
@@ -80,6 +82,28 @@ data class WaitingRoomInfo(
     val subtitleText: String?,
     val pollDelayMs: Long = 15_000L
 )
+
+enum class PlaylistPrivacy(val apiValue: String, val label: String) {
+    PRIVATE("PRIVATE", "Pribadi"),
+    UNLISTED("UNLISTED", "Tidak publik"),
+    PUBLIC("PUBLIC", "Publik")
+}
+
+data class PlaylistCardItem(
+    val playlistId: String,
+    val title: String,
+    val subtitle: String,
+    val videoCountText: String?,
+    val thumbnailUrl: String?,
+    val isPrivate: Boolean = false,
+    val privacy: PlaylistPrivacy = if (isPrivate) PlaylistPrivacy.PRIVATE else PlaylistPrivacy.PUBLIC
+) {
+    val cleanId: String
+        get() = playlistId.removePrefix("VL")
+
+    val isSystemPlaylist: Boolean
+        get() = cleanId == "WL" || cleanId == "LL" || cleanId == "HL"
+}
 
 data class VideoDetail(
     val url: String,

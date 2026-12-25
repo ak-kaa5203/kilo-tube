@@ -54,6 +54,8 @@ data class VideoPlayerState(
     val waitingRoomInfo: WaitingRoomInfo? = null,
     val waitingRoomScheduleDeltaSec: Long? = null,
     val waitingRoomLastCheckedMs: Long = 0L,
+    val isMembersOnlyGate: Boolean = false,
+    val membersOnlyMessage: String? = null,
     val playerError: String? = null,
     val sponsorSegments: List<SponsorSegment> = emptyList(),
     val skippedSegmentStarts: Set<Long> = emptySet(),
@@ -316,6 +318,8 @@ object VideoPlayerController {
                 waitingRoomInfo = null,
                 waitingRoomScheduleDeltaSec = null,
                 waitingRoomLastCheckedMs = 0L,
+                isMembersOnlyGate = false,
+                membersOnlyMessage = null,
                 playerError = null,
                 sponsorSegments = emptyList(),
                 skippedSegmentStarts = emptySet(),
@@ -371,8 +375,23 @@ object VideoPlayerController {
                 }
                 .onFailure { err ->
                     val raw = err.localizedMessage.orEmpty()
+                    val membersMsg = parseMembersOnlyError(raw)
                     val waitingMsg = parseWaitingRoomMessage(raw)
-                    if (waitingMsg != null) {
+                    if (membersMsg != null) {
+                        _state.update {
+                            it.copy(
+                                isLoading = false,
+                                isBuffering = false,
+                                isPlaying = false,
+                                errorMessage = membersMsg,
+                                isMembersOnlyGate = true,
+                                membersOnlyMessage = membersMsg,
+                                isWaitingRoom = false,
+                                waitingRoomMessage = null,
+                                waitingRoomInfo = null
+                            )
+                        }
+                    } else if (waitingMsg != null) {
                         val vid = YouTubeExtrasApi.extractVideoId(url)
                         val initialInfo = if (!vid.isNullOrBlank()) {
                             YouTubeExtrasApi.fetchWaitingRoomInfo(vid)
@@ -408,6 +427,8 @@ object VideoPlayerController {
                                 isBuffering = false,
                                 isPlaying = false,
                                 errorMessage = raw.ifBlank { "Gagal mengambil info video" },
+                                isMembersOnlyGate = false,
+                                membersOnlyMessage = null,
                                 isWaitingRoom = false,
                                 waitingRoomMessage = null,
                                 waitingRoomInfo = null
@@ -464,6 +485,23 @@ object VideoPlayerController {
     private fun stopWaitingRoomPoller() {
         waitingRoomPollJob?.cancel()
         waitingRoomPollJob = null
+    }
+
+    private fun parseMembersOnlyError(raw: String): String? {
+        val hit = raw.contains("only available for members", ignoreCase = true) ||
+            raw.contains("available for members", ignoreCase = true) ||
+            raw.contains("available to this channel's members", ignoreCase = true) ||
+            raw.contains("Join this channel to get access", ignoreCase = true) ||
+            raw.contains("members-only", ignoreCase = true) ||
+            raw.contains("members only", ignoreCase = true) ||
+            raw.contains("channel's members", ignoreCase = true) ||
+            raw.contains("SPONSORS_ONLY", ignoreCase = true) ||
+            raw.contains("BADGE_STYLE_TYPE_MEMBERS_ONLY", ignoreCase = true) ||
+            raw.contains("khusus pelanggan", ignoreCase = true) ||
+            raw.contains("khusus member", ignoreCase = true) ||
+            raw.contains("メンバー限定")
+        if (!hit) return null
+        return raw.ifBlank { "Video ini khusus untuk member channel." }
     }
 
     private fun parseWaitingRoomMessage(raw: String): String? {

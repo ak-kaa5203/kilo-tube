@@ -1,5 +1,7 @@
 package com.kilotube.app.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -7,28 +9,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.kilotube.app.data.LocalAppStrings
 
-/**
- * Compact segmented pill toggle in the top app bar for switching seamlessly
- * between YouTube (Video) and YouTube Shorts (Shorts) without wasting bottom space.
- */
 @Composable
 fun ModePillSwitcher(
     isShortsSelected: Boolean,
@@ -36,6 +33,7 @@ fun ModePillSwitcher(
     onSelectShorts: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val s = LocalAppStrings.current
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
         shape = RoundedCornerShape(50),
@@ -47,25 +45,26 @@ fun ModePillSwitcher(
             verticalAlignment = Alignment.CenterVertically
         ) {
             PillTab(
-                label = "Video",
+                label = s.tabVideo,
                 selected = !isShortsSelected,
                 icon = {
-                    Icon(
+                    AnimatedPopIcon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        modifier = Modifier.size(16.dp)
+                        size = 16.dp,
+                        trigger = !isShortsSelected,
+                        active = !isShortsSelected
                     )
                 },
                 onClick = onSelectVideo
             )
             PillTab(
-                label = "Shorts",
+                label = s.tabShorts,
                 selected = isShortsSelected,
                 icon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Bolt,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
+                    AnimatedShortsIcon(
+                        active = isShortsSelected,
+                        size = 16.dp
                     )
                 },
                 onClick = onSelectShorts
@@ -81,8 +80,16 @@ private fun PillTab(
     icon: @Composable () -> Unit,
     onClick: () -> Unit
 ) {
-    val bg = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-    val fg = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+    val bg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        animationSpec = tween(220),
+        label = "pillBg"
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(220),
+        label = "pillFg"
+    )
 
     Box(
         modifier = Modifier

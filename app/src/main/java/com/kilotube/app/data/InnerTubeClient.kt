@@ -12,11 +12,17 @@ import org.json.JSONObject
 data class AccountProfile(
     val name: String,
     val handle: String,
+    val email: String = "",
     val avatarUrl: String?
 )
 
 data class PagedHomeFeed(
     val items: List<VideoCardItem>,
+    val continuationToken: String?
+)
+
+data class PagedPlaylistFeed(
+    val items: List<PlaylistCardItem>,
     val continuationToken: String?
 )
 
@@ -28,12 +34,15 @@ object InnerTubeClient {
     private const val CLIENT_VERSION = "2.20261201.00.00"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
+    @Volatile
+    var languageCode: String = "id"
+
     private fun buildContext(): JSONObject = JSONObject().put(
         "client",
         JSONObject()
             .put("clientName", CLIENT_NAME)
             .put("clientVersion", CLIENT_VERSION)
-            .put("hl", "id")
+            .put("hl", languageCode)
             .put("gl", "ID")
     )
 
@@ -75,13 +84,15 @@ object InnerTubeClient {
                     ?: throw IllegalStateException("Profil akun tidak ditemukan")
 
                 val name = readRunsText(header.optJSONObject("accountName"))
+                val email = readRunsText(header.optJSONObject("email"))
                 val handle = readRunsText(header.optJSONObject("channelHandle"))
-                    .ifBlank { readRunsText(header.optJSONObject("email")) }
+                    .ifBlank { email }
                 val avatarUrl = pickLargestThumbnail(header.optJSONObject("accountPhoto"))
 
                 AccountProfile(
                     name = name.ifBlank { "Akun YouTube" },
                     handle = handle,
+                    email = email,
                     avatarUrl = avatarUrl
                 )
             }
@@ -112,12 +123,111 @@ object InnerTubeClient {
             }
         }
 
+    suspend fun fetchLibraryVideos(
+        session: AccountSession,
+        browseId: String,
+        continuationToken: String? = null
+    ): Result<PagedHomeFeed> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().put("context", buildContext()).apply {
+                    if (continuationToken.isNullOrBlank()) {
+                        put("browseId", browseId)
+                    } else {
+                        put("continuation", continuationToken)
+                    }
+                }
+                val root = post("browse", payload, session)
+                val videos = mutableListOf<VideoCardItem>()
+                val seenIds = mutableSetOf<String>()
+                collectVideoRenderers(root, videos, seenIds)
+                val nextToken = findContinuationToken(root)
+                Log.d(TAG, "fetchLibraryVideos($browseId, cont=${!continuationToken.isNullOrBlank()}) -> ${videos.size} items, hasNext=${nextToken != null}")
+                PagedHomeFeed(items = videos, continuationToken = nextToken)
+            }
+        }
+
+    suspend fun fetchLiveFeed(
+        session: AccountSession,
+        continuationToken: String? = null
+    ): Result<PagedHomeFeed> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val payload = JSONObject().put("context", buildContext()).apply {
+                    if (continuationToken.isNullOrBlank()) {
+                        put("browseId", "UC4R8DWoMoI7CAwX8_LjQHig")
+                    } else {
+                        put("continuation", continuationToken)
+                    }
+                }
+                val root = post("browse", payload, session)
+                val videos = mutableListOf<VideoCardItem>()
+                val seenIds = mutableSetOf<String>()
+                collectVideoRenderers(root, videos, seenIds)
+                val liveOnly = videos.filter { it.isLive }
+                val finalItems = liveOnly.ifEmpty { videos }
+                val nextToken = findContinuationToken(root)
+                Log.d(TAG, "fetchLiveFeed -> ${finalItems.size} items (${liveOnly.size} live), hasNext=${nextToken != null}")
+                PagedHomeFeed(items = finalItems, continuationToken = nextToken)
+            }
+        }
+
+    suspend fun fetchPlaylistVideos(
+        session: AccountSession,
+        playlistId: String,
+        continuationToken: String? = null
+    ): Result<PagedHomeFeed> {
+        val browseId = if (playlistId.startsWith("VL")) playlistId else "VL$playlistId"
+        return fetchLibraryVideos(session, browseId, continuationToken)
+    }
+
+    suspend fun fetchLibraryPlaylists(
+        session: AccountSession,
+        continuationToken: String? = null
+    ): Result<PagedPlaylistFeed> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val primaryPayload = JSONObject().put("context", buildContext()).apply {
+                    if (continuationToken.isNullOrBlank()) {
+                        put("browseId", "FEplaylist_aggregation")
+                    } else {
+                        put("continuation", continuationToken)
+                    }
+                }
+                val root = post("browse", primaryPayload, session)
+                val playlists = mutableListOf<PlaylistCardItem>()
+                val seenIds = mutableSetOf<String>()
+                collectPlaylistRenderers(root, playlists, seenIds)
+                var nextToken = findContinuationToken(root)
+
+                // Fallback to FElibrary if FEplaylist_aggregation returns no playlists on initial load
+                if (playlists.isEmpty() && continuationToken.isNullOrBlank()) {
+                    val fallbackPayload = JSONObject()
+                        .put("context", buildContext())
+                        .put("browseId", "FElibrary")
+                    val fbRoot = post("browse", fallbackPayload, session)
+                    collectPlaylistRenderers(fbRoot, playlists, seenIds)
+                    nextToken = null
+                    Log.d(TAG, "fetchLibraryPlaylists fallback(FElibrary) -> ${playlists.size} playlists")
+                } else {
+                    Log.d(TAG, "fetchLibraryPlaylists(FEplaylist_aggregation) -> ${playlists.size} playlists, hasNext=${nextToken != null}")
+                }
+                PagedPlaylistFeed(items = playlists, continuationToken = nextToken)
+            }
+        }
+
     private fun findContinuationToken(node: Any?): String? {
         when (node) {
             is JSONObject -> {
                 if (node.has("continuationCommand")) {
                     val token = node.optJSONObject("continuationCommand")
                         ?.optString("token")
+                        ?.takeIf { it.isNotBlank() }
+                    if (token != null) return token
+                }
+                if (node.has("nextContinuationData")) {
+                    val token = node.optJSONObject("nextContinuationData")
+                        ?.optString("continuation")
                         ?.takeIf { it.isNotBlank() }
                     if (token != null) return token
                 }
@@ -152,6 +262,24 @@ object InnerTubeClient {
                     }
                     return
                 }
+                if (node.has("playlistVideoRenderer")) {
+                    parsePlaylistVideoRenderer(node.optJSONObject("playlistVideoRenderer"))?.let { item ->
+                        if (seenIds.add(item.url)) out.add(item)
+                    }
+                    return
+                }
+                if (node.has("gridVideoRenderer")) {
+                    parseVideoRenderer(node.optJSONObject("gridVideoRenderer"))?.let { item ->
+                        if (seenIds.add(item.url)) out.add(item)
+                    }
+                    return
+                }
+                if (node.has("compactVideoRenderer")) {
+                    parseVideoRenderer(node.optJSONObject("compactVideoRenderer"))?.let { item ->
+                        if (seenIds.add(item.url)) out.add(item)
+                    }
+                    return
+                }
                 if (node.has("lockupViewModel")) {
                     parseLockupViewModel(node.optJSONObject("lockupViewModel"))?.let { item ->
                         if (seenIds.add(item.url)) out.add(item)
@@ -177,6 +305,325 @@ object InnerTubeClient {
         }
     }
 
+    private fun parsePlaylistVideoRenderer(pvr: JSONObject?): VideoCardItem? {
+        if (pvr == null) return null
+        val videoId = pvr.optString("videoId").takeIf { it.isNotBlank() } ?: return null
+        val title = readRunsText(pvr.optJSONObject("title")).takeIf { it.isNotBlank() } ?: return null
+        val uploader = readRunsText(pvr.optJSONObject("shortBylineText"))
+            .ifBlank { readRunsText(pvr.optJSONObject("longBylineText")) }
+            .ifBlank { "Unknown" }
+        val durationText = readRunsText(pvr.optJSONObject("lengthText"))
+        val isLive = durationText.isBlank() && pvr.optJSONArray("thumbnailOverlays")?.toString()?.contains("\"LIVE\"") == true
+        val thumbnailUrl = pickLargestThumbnail(pvr.optJSONObject("thumbnail"))
+        val videoInfoText = readRunsText(pvr.optJSONObject("videoInfo"))
+        val infoParts = videoInfoText.split("•", "·").map { it.trim() }.filter { it.isNotBlank() }
+        val viewsText = infoParts.firstOrNull().orEmpty()
+        val dateText = infoParts.getOrNull(1)
+        val uploaderUrl = extractChannelUrl(pvr.optJSONObject("shortBylineText"))
+        val setVideoId = pvr.optString("setVideoId").takeIf { it.isNotBlank() }
+        val isMembers = detectMembersOnly(pvr, title)
+
+        return VideoCardItem(
+            url = "https://www.youtube.com/watch?v=$videoId",
+            title = title,
+            uploaderName = uploader,
+            uploaderUrl = uploaderUrl,
+            uploaderAvatarUrl = null,
+            thumbnailUrl = thumbnailUrl,
+            durationSeconds = if (isLive) 0L else parseDurationToSeconds(durationText),
+            viewCount = parseCompactCount(viewsText),
+            uploadDate = dateText,
+            isLive = isLive,
+            setVideoId = setVideoId,
+            isMembersOnly = isMembers
+        )
+    }
+
+    private fun collectPlaylistRenderers(
+        node: Any?,
+        out: MutableList<PlaylistCardItem>,
+        seenIds: MutableSet<String>
+    ) {
+        when (node) {
+            is JSONObject -> {
+                for (key in listOf("playlistRenderer", "gridPlaylistRenderer", "compactPlaylistRenderer")) {
+                    if (node.has(key)) {
+                        parsePlaylistRenderer(node.optJSONObject(key))?.let { item ->
+                            if (seenIds.add(item.playlistId)) out.add(item)
+                        }
+                        return
+                    }
+                }
+                if (node.has("lockupViewModel")) {
+                    parsePlaylistLockupViewModel(node.optJSONObject("lockupViewModel"))?.let { item ->
+                        if (seenIds.add(item.playlistId)) out.add(item)
+                    }
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    if (key.contains("adSlot", ignoreCase = true)) continue
+                    collectPlaylistRenderers(node.opt(key), out, seenIds)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectPlaylistRenderers(node.opt(i), out, seenIds)
+                }
+            }
+        }
+    }
+
+    private fun parsePlaylistRenderer(pr: JSONObject?): PlaylistCardItem? {
+        if (pr == null) return null
+        val playlistId = pr.optString("playlistId").takeIf { it.isNotBlank() } ?: return null
+        val title = readRunsText(pr.optJSONObject("title")).takeIf { it.isNotBlank() } ?: return null
+        val subtitle = readRunsText(pr.optJSONObject("shortBylineText"))
+            .ifBlank { readRunsText(pr.optJSONObject("longBylineText")) }
+            .ifBlank { readRunsText(pr.optJSONObject("publishedTimeText")) }
+            .ifBlank { "Playlist" }
+        val countText = readRunsText(pr.optJSONObject("videoCountShortText"))
+            .ifBlank { readRunsText(pr.optJSONObject("videoCountText")) }
+            .takeIf { it.isNotBlank() }
+        val thumb = pickLargestThumbnail(pr.optJSONObject("thumbnail"))
+            ?: pr.optJSONArray("thumbnails")?.optJSONObject(0)?.let { pickLargestThumbnail(it) }
+        val isPrivate = pr.optJSONArray("badges")?.toString()?.contains("PRIVATE", ignoreCase = true) == true
+
+        return PlaylistCardItem(
+            playlistId = playlistId,
+            title = title,
+            subtitle = subtitle,
+            videoCountText = countText,
+            thumbnailUrl = thumb,
+            isPrivate = isPrivate
+        )
+    }
+
+    private fun parsePlaylistLockupViewModel(vm: JSONObject?): PlaylistCardItem? {
+        if (vm == null) return null
+        val contentType = vm.optString("contentType")
+        if (contentType != "LOCKUP_CONTENT_TYPE_PLAYLIST" && contentType != "LOCKUP_CONTENT_TYPE_PODCAST") return null
+        val playlistId = vm.optString("contentId").takeIf { it.isNotBlank() } ?: return null
+
+        val metadata = vm.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
+        val title = metadata?.optJSONObject("title")?.optString("content").orEmpty()
+            .takeIf { it.isNotBlank() } ?: return null
+
+        val rows = metadata
+            ?.optJSONObject("metadata")
+            ?.optJSONObject("contentMetadataViewModel")
+            ?.optJSONArray("metadataRows")
+        val subtitleParts = mutableListOf<String>()
+        if (rows != null) {
+            for (r in 0 until rows.length()) {
+                val parts = rows.optJSONObject(r)?.optJSONArray("metadataParts") ?: continue
+                for (p in 0 until parts.length()) {
+                    val txt = parts.optJSONObject(p)?.optJSONObject("text")?.optString("content").orEmpty()
+                    if (txt.isNotBlank() &&
+                        !txt.contains("Lihat daftar putar", ignoreCase = true) &&
+                        !txt.contains("Lihat playlist lengkap", ignoreCase = true) &&
+                        !txt.contains("View full playlist", ignoreCase = true)
+                    ) {
+                        subtitleParts.add(txt)
+                    }
+                }
+            }
+        }
+        val subtitle = subtitleParts.joinToString(" • ").ifBlank { "Playlist" }
+
+        val thumbModel = vm.optJSONObject("contentImage")
+            ?.optJSONObject("collectionThumbnailViewModel")
+            ?.optJSONObject("primaryThumbnail")
+            ?.optJSONObject("thumbnailViewModel")
+            ?: vm.optJSONObject("contentImage")?.optJSONObject("thumbnailViewModel")
+        val thumb = pickLargestFromArray(thumbModel?.optJSONObject("image")?.optJSONArray("sources"))
+        val badgeText = findStringByKey(thumbModel?.optJSONArray("overlays"), "text")
+            ?.takeIf { it.isNotBlank() }
+        val isPrivate = subtitle.contains("Pribadi", ignoreCase = true) || subtitle.contains("Private", ignoreCase = true)
+        val privacy = when {
+            isPrivate -> PlaylistPrivacy.PRIVATE
+            subtitle.contains("Tidak publik", ignoreCase = true) || subtitle.contains("Unlisted", ignoreCase = true) -> PlaylistPrivacy.UNLISTED
+            else -> PlaylistPrivacy.PUBLIC
+        }
+
+        return PlaylistCardItem(
+            playlistId = playlistId,
+            title = title,
+            subtitle = subtitle,
+            videoCountText = badgeText,
+            thumbnailUrl = thumb,
+            isPrivate = isPrivate,
+            privacy = privacy
+        )
+    }
+
+    // -------------------- Library / Playlist Mutations --------------------
+
+    suspend fun createPlaylist(
+        session: AccountSession,
+        title: String,
+        privacy: PlaylistPrivacy = PlaylistPrivacy.PRIVATE,
+        description: String = "",
+        initialVideoIds: List<String> = emptyList()
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanTitle = title.trim()
+            if (cleanTitle.isEmpty()) throw IllegalArgumentException("Nama playlist tidak boleh kosong")
+            val payload = JSONObject()
+                .put("context", buildContext())
+                .put("title", cleanTitle)
+                .put("privacyStatus", privacy.apiValue)
+                .apply {
+                    if (description.isNotBlank()) put("description", description.trim())
+                    if (initialVideoIds.isNotEmpty()) {
+                        put("videoIds", JSONArray(initialVideoIds))
+                    }
+                }
+            val root = post("playlist/create", payload, session)
+            val newId = root.optString("playlistId").takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Playlist gagal dibuat di YouTube")
+            Log.d(TAG, "createPlaylist -> id=$newId privacy=${privacy.apiValue}")
+            newId
+        }
+    }
+
+    suspend fun editPlaylist(
+        session: AccountSession,
+        playlistId: String,
+        newTitle: String? = null,
+        newDescription: String? = null,
+        newPrivacy: PlaylistPrivacy? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanId = playlistId.removePrefix("VL")
+            val actions = JSONArray()
+            if (newTitle != null) {
+                val trimmed = newTitle.trim()
+                if (trimmed.isEmpty()) throw IllegalArgumentException("Nama playlist tidak boleh kosong")
+                actions.put(
+                    JSONObject()
+                        .put("action", "ACTION_SET_PLAYLIST_NAME")
+                        .put("playlistName", trimmed)
+                )
+            }
+            if (newDescription != null) {
+                actions.put(
+                    JSONObject()
+                        .put("action", "ACTION_SET_PLAYLIST_DESCRIPTION")
+                        .put("playlistDescription", newDescription.trim())
+                )
+            }
+            if (newPrivacy != null) {
+                actions.put(
+                    JSONObject()
+                        .put("action", "ACTION_SET_PLAYLIST_PRIVACY")
+                        .put("playlistPrivacy", newPrivacy.apiValue)
+                )
+            }
+            if (actions.length() == 0) return@runCatching
+            val payload = JSONObject()
+                .put("context", buildContext())
+                .put("playlistId", cleanId)
+                .put("actions", actions)
+            post("browse/edit_playlist", payload, session)
+            Log.d(TAG, "editPlaylist($cleanId) -> OK (${actions.length()} actions)")
+            Unit
+        }
+    }
+
+    suspend fun deletePlaylist(
+        session: AccountSession,
+        playlistId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanId = playlistId.removePrefix("VL")
+            if (cleanId == "WL" || cleanId == "LL" || cleanId == "HL") {
+                throw IllegalArgumentException("Playlist sistem YouTube tidak bisa dihapus")
+            }
+            val payload = JSONObject()
+                .put("context", buildContext())
+                .put("playlistId", cleanId)
+            post("playlist/delete", payload, session)
+            Log.d(TAG, "deletePlaylist($cleanId) -> OK")
+            Unit
+        }
+    }
+
+    suspend fun addVideoToPlaylist(
+        session: AccountSession,
+        playlistId: String,
+        videoId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanId = playlistId.removePrefix("VL")
+            val actions = JSONArray().put(
+                JSONObject()
+                    .put("action", "ACTION_ADD_VIDEO")
+                    .put("addedVideoId", videoId)
+            )
+            val payload = JSONObject()
+                .put("context", buildContext())
+                .put("playlistId", cleanId)
+                .put("actions", actions)
+            post("browse/edit_playlist", payload, session)
+            Log.d(TAG, "addVideoToPlaylist($cleanId, $videoId) -> OK")
+            Unit
+        }
+    }
+
+    suspend fun removeVideoFromPlaylist(
+        session: AccountSession,
+        playlistId: String,
+        videoId: String,
+        setVideoId: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanId = playlistId.removePrefix("VL")
+            val action = if (!setVideoId.isNullOrBlank()) {
+                JSONObject()
+                    .put("action", "ACTION_REMOVE_VIDEO")
+                    .put("setVideoId", setVideoId)
+            } else {
+                JSONObject()
+                    .put("action", "ACTION_REMOVE_VIDEO_BY_VIDEO_ID")
+                    .put("removedVideoId", videoId)
+            }
+            val payload = JSONObject()
+                .put("context", buildContext())
+                .put("playlistId", cleanId)
+                .put("actions", JSONArray().put(action))
+            post("browse/edit_playlist", payload, session)
+            Log.d(TAG, "removeVideoFromPlaylist($cleanId, $videoId, hasSetId=${!setVideoId.isNullOrBlank()}) -> OK")
+            Unit
+        }
+    }
+
+    suspend fun removeLike(
+        session: AccountSession,
+        videoId: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("context", buildContext())
+                .put("target", JSONObject().put("videoId", videoId))
+            post("like/removelike", payload, session)
+            Log.d(TAG, "removeLike($videoId) -> OK")
+            Unit
+        }
+    }
+
+    private fun extractChannelUrl(textObj: JSONObject?): String? {
+        val runs = textObj?.optJSONArray("runs") ?: return null
+        val url = runs.optJSONObject(0)
+            ?.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("commandMetadata")
+            ?.optJSONObject("webCommandMetadata")
+            ?.optString("url")
+            ?.takeIf { it.startsWith("/") } ?: return null
+        return "https://www.youtube.com$url"
+    }
+
     private fun parseVideoRenderer(vr: JSONObject?): VideoCardItem? {
         if (vr == null) return null
         val videoId = vr.optString("videoId").takeIf { it.isNotBlank() } ?: return null
@@ -195,6 +642,7 @@ object InnerTubeClient {
         val viewCountText = readRunsText(vr.optJSONObject("shortViewCountText"))
             .ifBlank { readRunsText(vr.optJSONObject("viewCountText")) }
         val uploadDate = readRunsText(vr.optJSONObject("publishedTimeText")).takeIf { it.isNotBlank() }
+        val isMembers = detectMembersOnly(vr, title)
 
         return VideoCardItem(
             url = "https://www.youtube.com/watch?v=$videoId",
@@ -205,7 +653,8 @@ object InnerTubeClient {
             durationSeconds = parseDurationToSeconds(durationText),
             viewCount = parseCompactCount(viewCountText),
             uploadDate = uploadDate,
-            isLive = isLive
+            isLive = isLive,
+            isMembersOnly = isMembers
         )
     }
 
@@ -254,6 +703,7 @@ object InnerTubeClient {
             ?.optJSONArray("overlays")
         val durationText = findStringByKey(overlays, "text").orEmpty()
         val isLive = durationText.equals("LIVE", ignoreCase = true)
+        val isMembers = detectMembersOnly(vm, title)
 
         return VideoCardItem(
             url = "https://www.youtube.com/watch?v=$videoId",
@@ -264,8 +714,27 @@ object InnerTubeClient {
             durationSeconds = if (isLive) 0L else parseDurationToSeconds(durationText),
             viewCount = parseCompactCount(viewsText.orEmpty()),
             uploadDate = dateText?.takeIf { it.isNotBlank() },
-            isLive = isLive
+            isLive = isLive,
+            isMembersOnly = isMembers
         )
+    }
+
+    private fun detectMembersOnly(obj: JSONObject, title: String): Boolean {
+        // Check explicit badge objects only (never full obj.toString(), which can false-positive on menus/metadata!)
+        val badgeText = obj.optJSONArray("badges")?.toString().orEmpty() +
+            obj.optJSONObject("contentImage")?.optJSONObject("thumbnailViewModel")?.optJSONArray("overlays")?.toString().orEmpty()
+        if (badgeText.contains("BADGE_STYLE_TYPE_MEMBERS_ONLY", ignoreCase = true) ||
+            badgeText.contains("SPONSORS_ONLY", ignoreCase = true) ||
+            badgeText.contains("\"Members only\"", ignoreCase = true) ||
+            badgeText.contains("\"Khusus pelanggan\"", ignoreCase = true) ||
+            badgeText.contains("\"Khusus member\"", ignoreCase = true) ||
+            badgeText.contains("\"メンバー限定\"")
+        ) return true
+        return title.contains("【メンバー限定】") ||
+            title.contains("メン限") ||
+            title.contains("[MEMBERSHIP]", ignoreCase = true) ||
+            title.contains("【MEMBERSHIP】", ignoreCase = true) ||
+            title.contains("MEMBERS ONLY", ignoreCase = true)
     }
 
     private fun findObjectByKey(node: Any?, targetKey: String): JSONObject? {

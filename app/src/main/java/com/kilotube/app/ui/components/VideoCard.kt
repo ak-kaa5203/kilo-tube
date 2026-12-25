@@ -16,8 +16,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.kilotube.app.data.LocalAppStrings
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,22 +66,21 @@ fun VideoCard(
                 )
             }
 
+            if (item.isMembersOnly) {
+                MemberBadge(
+                    label = LocalAppStrings.current.memberBadge,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                )
+            }
+
             if (item.isLive) {
-                Box(
+                AnimatedLiveBadge(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xFFE53935))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = "LIVE",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                }
+                )
             } else {
                 val durationText = formatDuration(item.durationSeconds)
                 if (durationText.isNotEmpty()) {
@@ -171,7 +174,8 @@ fun VideoCard(
 fun CompactVideoRow(
     item: VideoCardItem,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    trailingAction: (@Composable () -> Unit)? = null
 ) {
     Row(
         modifier = modifier
@@ -196,22 +200,41 @@ fun CompactVideoRow(
                     modifier = Modifier.fillMaxSize()
                 )
             }
-            val durationText = if (item.isLive) "LIVE" else formatDuration(item.durationSeconds)
-            if (durationText.isNotEmpty()) {
-                Box(
+            if (item.isMembersOnly) {
+                MemberBadge(
+                    label = LocalAppStrings.current.memberBadge,
+                    compact = true,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                )
+            }
+
+            if (item.isLive) {
+                AnimatedLiveBadge(
+                    compact = true,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(6.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(if (item.isLive) Color(0xFFE53935) else Color(0xCC000000))
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
-                ) {
-                    Text(
-                        text = durationText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                )
+            } else {
+                val durationText = formatDuration(item.durationSeconds)
+                if (durationText.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color(0xCC000000))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = durationText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }
@@ -247,5 +270,39 @@ fun CompactVideoRow(
                 )
             }
         }
+
+        if (trailingAction != null) {
+            trailingAction()
+        }
+    }
+}
+
+@Composable
+fun MemberBadge(
+    label: String,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(if (compact) 4.dp else 6.dp))
+            .background(Color(0xE6157347))
+            .padding(horizontal = if (compact) 5.dp else 6.dp, vertical = if (compact) 1.5.dp else 2.5.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.WorkspacePremium,
+            contentDescription = null,
+            tint = Color(0xFFB9F6CA),
+            modifier = Modifier.size(if (compact) 11.dp else 13.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1
+        )
     }
 }

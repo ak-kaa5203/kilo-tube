@@ -23,18 +23,23 @@ import com.kilotube.app.data.VideoPlayerController
 import com.kilotube.app.ui.components.VideoMiniPlayer
 import com.kilotube.app.ui.screens.ChannelScreen
 import com.kilotube.app.ui.screens.HomeScreen
+import com.kilotube.app.ui.screens.LibraryScreen
 import com.kilotube.app.ui.screens.LoginScreen
 import com.kilotube.app.ui.screens.PlayerScreen
+import com.kilotube.app.ui.screens.PlaylistScreen
 import com.kilotube.app.ui.screens.SearchScreen
 import com.kilotube.app.ui.screens.ShortsScreen
 
 private object Routes {
     const val HOME = "home"
     const val SHORTS = "shorts"
+    const val LIBRARY = "library"
     const val SEARCH = "search"
     const val LOGIN = "login"
     const val CHANNEL = "channel?url={url}"
+    const val PLAYLIST = "playlist?id={id}&title={title}"
     fun channel(url: String) = "channel?url=${Uri.encode(url)}"
+    fun playlist(id: String, title: String) = "playlist?id=${Uri.encode(id)}&title=${Uri.encode(title)}"
 }
 
 @Composable
@@ -69,9 +74,38 @@ fun KiloTubeNavHost(activity: MainActivity) {
                                     restoreState = true
                                 }
                             },
+                            onOpenLibrary = { navController.navigate(Routes.LIBRARY) },
                             onOpenSearch = { navController.navigate(Routes.SEARCH) },
                             onOpenLogin = { navController.navigate(Routes.LOGIN) },
                             onOpenChannel = { chUrl -> navController.navigate(Routes.channel(chUrl)) },
+                            onVideoClick = { item -> VideoPlayerController.openVideo(item.url, item) }
+                        )
+                    }
+
+                    composable(Routes.LIBRARY) {
+                        LibraryScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenLogin = { navController.navigate(Routes.LOGIN) },
+                            onOpenPlaylist = { playlist ->
+                                navController.navigate(Routes.playlist(playlist.playlistId, playlist.title))
+                            },
+                            onVideoClick = { item -> VideoPlayerController.openVideo(item.url, item) }
+                        )
+                    }
+
+                    composable(
+                        route = Routes.PLAYLIST,
+                        arguments = listOf(
+                            navArgument("id") { type = NavType.StringType },
+                            navArgument("title") { type = NavType.StringType; defaultValue = "Playlist" }
+                        )
+                    ) { backStack ->
+                        val plId = backStack.arguments?.getString("id").orEmpty()
+                        val plTitle = backStack.arguments?.getString("title").orEmpty()
+                        PlaylistScreen(
+                            playlistId = Uri.decode(plId),
+                            playlistTitle = Uri.decode(plTitle),
+                            onBack = { navController.popBackStack() },
                             onVideoClick = { item -> VideoPlayerController.openVideo(item.url, item) }
                         )
                     }

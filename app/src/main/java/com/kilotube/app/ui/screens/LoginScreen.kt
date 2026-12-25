@@ -78,6 +78,7 @@ fun LoginScreen(
                     SessionManager.updateProfile(
                         name = profile.name,
                         handle = profile.handle,
+                        email = profile.email,
                         avatarUrl = profile.avatarUrl
                     )
                 }

@@ -26,8 +26,8 @@ data class HomeFeedState(
         get() = videosByCategory[selectedCategory].orEmpty()
 
     val canLoadMore: Boolean
-        get() = if (selectedCategory == FeedStore.CATEGORY_PERSONAL) {
-            !nextTokenByCategory[selectedCategory].isNullOrBlank()
+        get() = if (selectedCategory == FeedStore.CATEGORY_PERSONAL || selectedCategory == FeedStore.CATEGORY_LIVE) {
+            !nextTokenByCategory[selectedCategory].isNullOrBlank() || nextPageByCategory[selectedCategory] != null
         } else {
             nextPageByCategory[selectedCategory] != null
         }
@@ -50,10 +50,12 @@ data class ShortsFeedState(
 object FeedStore {
     const val CATEGORY_PERSONAL = "Untuk Kamu"
     const val CATEGORY_TRENDING = "Trending"
+    const val CATEGORY_LIVE = "Live"
 
     val homeCategoryQueries: Map<String, String?> = mapOf(
         CATEGORY_PERSONAL to null,
         CATEGORY_TRENDING to null,
+        CATEGORY_LIVE to "live stream",
         "Musik" to "musik indonesia terbaru",
         "Gaming" to "gaming indonesia",
         "Tech" to "review gadget indonesia",
@@ -128,6 +130,67 @@ object FeedStore {
                 )
             }
             when {
+                category == CATEGORY_LIVE -> {
+                    if (session.isLoggedIn) {
+                        InnerTubeClient.fetchLiveFeed(session, continuationToken = null)
+                            .onSuccess { page ->
+                                _home.update { state ->
+                                    state.copy(
+                                        videosByCategory = state.videosByCategory + (category to page.items),
+                                        nextTokenByCategory = state.nextTokenByCategory + (category to page.continuationToken),
+                                        isLoading = false,
+                                        isRefreshing = false
+                                    )
+                                }
+                            }
+                            .onFailure {
+                                // Fallback to guest live search if YouTube Live hub fails
+                                YouTubeRepository.searchVideosPaged("live stream", nextPage = null)
+                                    .onSuccess { page ->
+                                        val liveFirst = page.items.sortedByDescending { it.isLive }
+                                        _home.update { state ->
+                                            state.copy(
+                                                videosByCategory = state.videosByCategory + (category to liveFirst),
+                                                nextPageByCategory = state.nextPageByCategory + (category to page.nextPage),
+                                                isLoading = false,
+                                                isRefreshing = false
+                                            )
+                                        }
+                                    }
+                                    .onFailure { err ->
+                                        _home.update {
+                                            it.copy(
+                                                isLoading = false,
+                                                isRefreshing = false,
+                                                errorMessage = err.localizedMessage ?: "Gagal memuat live"
+                                            )
+                                        }
+                                    }
+                            }
+                    } else {
+                        YouTubeRepository.searchVideosPaged("live stream", nextPage = null)
+                            .onSuccess { page ->
+                                val liveFirst = page.items.sortedByDescending { it.isLive }
+                                _home.update { state ->
+                                    state.copy(
+                                        videosByCategory = state.videosByCategory + (category to liveFirst),
+                                        nextPageByCategory = state.nextPageByCategory + (category to page.nextPage),
+                                        isLoading = false,
+                                        isRefreshing = false
+                                    )
+                                }
+                            }
+                            .onFailure { err ->
+                                _home.update {
+                                    it.copy(
+                                        isLoading = false,
+                                        isRefreshing = false,
+                                        errorMessage = err.localizedMessage ?: "Gagal memuat live"
+                                    )
+                                }
+                            }
+                    }
+                }
                 category == CATEGORY_PERSONAL && session.isLoggedIn -> {
                     InnerTubeClient.fetchHomeFeed(session, continuationToken = null)
                         .onSuccess { page ->
@@ -208,6 +271,24 @@ object FeedStore {
         scope.launch {
             _home.update { it.copy(isLoadingMore = true) }
             when {
+                category == CATEGORY_LIVE && session.isLoggedIn && !state.nextTokenByCategory[category].isNullOrBlank() -> {
+                    val token = state.nextTokenByCategory[category]
+                    InnerTubeClient.fetchLiveFeed(session, continuationToken = token)
+                        .onSuccess { page ->
+                            _home.update { cur ->
+                                val existing = cur.videosByCategory[category].orEmpty()
+                                val merged = (existing + page.items).distinctBy { it.url }
+                                cur.copy(
+                                    videosByCategory = cur.videosByCategory + (category to merged),
+                                    nextTokenByCategory = cur.nextTokenByCategory + (category to page.continuationToken),
+                                    isLoadingMore = false
+                                )
+                            }
+                        }
+                        .onFailure {
+                            _home.update { it.copy(isLoadingMore = false) }
+                        }
+                }
                 category == CATEGORY_PERSONAL && session.isLoggedIn -> {
                     val token = state.nextTokenByCategory[category]
                     InnerTubeClient.fetchHomeFeed(session, continuationToken = token)

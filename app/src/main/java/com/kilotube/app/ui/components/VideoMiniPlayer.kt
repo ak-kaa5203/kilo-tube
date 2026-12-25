@@ -2,6 +2,7 @@ package com.kilotube.app.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -26,17 +26,25 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.kilotube.app.data.LocalAppStrings
 import com.kilotube.app.data.VideoPlayerController
 import com.kilotube.app.data.VideoPlayerState
+import kotlin.math.abs
 
 @Composable
 fun VideoMiniPlayer(
@@ -45,12 +53,17 @@ fun VideoMiniPlayer(
     modifier: Modifier = Modifier
 ) {
     if (state.activeUrl == null) return
-    val title = state.detail?.title ?: state.previewCard?.title ?: "Memutar video..."
+    val s = LocalAppStrings.current
+    val title = state.detail?.title ?: state.previewCard?.title ?: s.playingVideo
     val channel = state.detail?.uploaderName ?: state.previewCard?.uploaderName.orEmpty()
     val thumb = state.previewCard?.thumbnailUrl ?: state.detail?.uploaderAvatarUrl
     val progress = if (state.durationMs > 0L) {
         (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
+
+    var dragX by remember { mutableFloatStateOf(0f) }
+    var dragY by remember { mutableFloatStateOf(0f) }
+    val dismissAlpha = (1f - (abs(dragX) / 360f) - (dragY.coerceAtLeast(0f) / 180f)).coerceIn(0.25f, 1f)
 
     Surface(
         tonalElevation = 6.dp,
@@ -59,6 +72,35 @@ fun VideoMiniPlayer(
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
         modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                translationX = dragX
+                translationY = dragY
+                alpha = dismissAlpha
+            }
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragEnd = {
+                        when {
+                            dragY < -75f -> onExpand()
+                            dragY > 85f || abs(dragX) > 220f -> VideoPlayerController.close()
+                        }
+                        dragX = 0f
+                        dragY = 0f
+                    },
+                    onDragCancel = {
+                        dragX = 0f
+                        dragY = 0f
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        if (abs(dragAmount.x) > abs(dragAmount.y) || abs(dragX) > 12f) {
+                            dragX += dragAmount.x
+                        } else {
+                            dragY = (dragY + dragAmount.y).coerceIn(-120f, 180f)
+                        }
+                    }
+                )
+            }
             .clickable(onClick = onExpand)
     ) {
         Column {
@@ -100,21 +142,12 @@ fun VideoMiniPlayer(
                         )
                     }
                     if (state.detail?.isLive == true) {
-                        Box(
+                        AnimatedLiveBadge(
+                            compact = true,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(3.dp)
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(Color(0xFFE53935))
-                                .padding(horizontal = 4.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                text = "LIVE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        )
                     }
                 }
 
@@ -129,13 +162,23 @@ fun VideoMiniPlayer(
                         overflow = TextOverflow.Ellipsis
                     )
                     if (channel.isNotBlank()) {
-                        Text(
-                            text = if (state.isLoading) "Menyiapkan..." else channel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (state.isPlaying && !state.isLoading) {
+                                AnimatedAudioWaveIcon(
+                                    isPlaying = true,
+                                    size = 12.dp,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(5.dp))
+                            }
+                            Text(
+                                text = if (state.isLoading) s.preparing else channel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -148,17 +191,19 @@ fun VideoMiniPlayer(
                     )
                 } else {
                     IconButton(onClick = { VideoPlayerController.togglePlayPause() }) {
-                        Icon(
-                            imageVector = if (state.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (state.isPlaying) "Jeda" else "Putar"
+                        AnimatedPlayPauseIcon(
+                            isPlaying = state.isPlaying,
+                            size = 22.dp,
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
 
                 IconButton(onClick = { VideoPlayerController.close() }) {
-                    Icon(
+                    AnimatedPopIcon(
                         imageVector = Icons.Rounded.Close,
-                        contentDescription = "Tutup video"
+                        contentDescription = s.close,
+                        size = 22.dp
                     )
                 }
             }

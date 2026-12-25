@@ -15,9 +15,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import com.kilotube.app.data.AppLanguageManager
+import com.kilotube.app.data.LocalAppStrings
 import com.kilotube.app.data.YouTubeExtrasApi
+import com.kilotube.app.data.stringsFor
 import com.kilotube.app.ui.navigation.KiloTubeNavHost
 import com.kilotube.app.ui.theme.KiloTubeTheme
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,9 +53,13 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
         setContent {
-            KiloTubeTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    KiloTubeNavHost(activity = this)
+            val currentLang by AppLanguageManager.language.collectAsState()
+            val appStrings = stringsFor(currentLang)
+            CompositionLocalProvider(LocalAppStrings provides appStrings) {
+                KiloTubeTheme {
+                    Surface(modifier = Modifier.fillMaxSize()) {
+                        KiloTubeNavHost(activity = this)
+                    }
                 }
             }
         }

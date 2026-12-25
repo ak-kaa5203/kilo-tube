@@ -21,6 +21,7 @@ data class AccountSession(
     val cookies: String = "",
     val accountName: String = "",
     val accountHandle: String = "",
+    val accountEmail: String = "",
     val avatarUrl: String? = null
 ) {
     val sapisid: String?
@@ -56,6 +57,7 @@ object SessionManager {
     private const val PREF_COOKIES = "enc_cookies"
     private const val PREF_NAME = "account_name"
     private const val PREF_HANDLE = "account_handle"
+    private const val PREF_EMAIL = "account_email"
     private const val PREF_AVATAR = "account_avatar"
 
     private lateinit var appContext: Context
@@ -74,6 +76,7 @@ object SessionManager {
                 cookies = cookies,
                 accountName = prefs.getString(PREF_NAME, "").orEmpty(),
                 accountHandle = prefs.getString(PREF_HANDLE, "").orEmpty(),
+                accountEmail = prefs.getString(PREF_EMAIL, "").orEmpty(),
                 avatarUrl = prefs.getString(PREF_AVATAR, null)
             )
         } else {
@@ -91,16 +94,18 @@ object SessionManager {
         )
     }
 
-    fun updateProfile(name: String, handle: String, avatarUrl: String?) {
+    fun updateProfile(name: String, handle: String, email: String = "", avatarUrl: String?) {
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putString(PREF_NAME, name)
             .putString(PREF_HANDLE, handle)
+            .putString(PREF_EMAIL, email)
             .putString(PREF_AVATAR, avatarUrl)
             .apply()
         _session.value = _session.value.copy(
             accountName = name,
             accountHandle = handle,
+            accountEmail = email,
             avatarUrl = avatarUrl
         )
     }
